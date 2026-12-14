@@ -8,6 +8,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.amatv.ui.AmAtvApp
+import dev.amatv.ui.TvCanvas
 
 class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
@@ -23,7 +24,7 @@ class MainActivity : AppCompatActivity() {
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        setContent { AmAtvApp() }
+        setContent { TvCanvas { AmAtvApp() } }
     }
 }
 
