@@ -98,6 +98,9 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.layout.layoutId
@@ -576,10 +579,39 @@ fun PlayerScreen(
         if (longClick) queueEntryIds.getOrNull(index)?.let(onQueueItemActions) else onSelectTrack(index)
     }
 
-    CompositionLocalProvider(LocalFocusTargetsEnabled provides (LocalFocusTargetsEnabled.current && !showLyricsSettings)) {
+    // Touch screens have no remote: a tap on empty space shows or hides the
+    // transport controls exactly as the first remote press and Back would.
+    fun toggleControlsByTouch() {
+        if (!isActiveScreen || showLyricsSettings) return
+        if (!controlsVisible) {
+            controlsVisible = true
+            controlsActivity++
+            navigationZone = PlayerNavigationZone.Controls
+        } else if (!showQueue && !isScrubbing) {
+            controlsVisible = false
+            controlKeyHeld = false
+            if (presentation == PlayerPresentation.Lyrics) {
+                navigationZone = PlayerNavigationZone.Lyrics
+                selectedLyricIndex = -1
+            }
+        } else {
+            controlsActivity++
+        }
+    }
+    val tapLyric = remember { arrayOfNulls<(Int) -> Unit>(1) }
+    tapLyric[0] = { index ->
+        if (isActiveScreen && !showLyricsSettings && activateLyric(index)) controlsActivity++
+    }
+
+    CompositionLocalProvider(
+        LocalFocusTargetsEnabled provides (LocalFocusTargetsEnabled.current && !showLyricsSettings),
+        LocalLyricTap provides { index -> tapLyric[0]?.invoke(index) },
+    ) {
     Box(
         modifier
             .automationId(if (isActiveScreen) "player-screen" else "player-retained")
+            // Controls, queue rows and lyric lines handle their own taps first.
+            .pointerInput(Unit) { detectTapGestures(onTap = { toggleControlsByTouch() }) }
             .drawWithContent {
                 if (showLyricsSettings && !classic && Build.VERSION.SDK_INT >= 31 && !lowPerformanceMode) {
                     lyricsMenuBackdrop.record { this@drawWithContent.drawContent() }
@@ -1992,6 +2024,9 @@ private fun rememberTerminalLyricPosition(
 }
 
 /** Stable restart boundary: a new scroll/focus does not rebuild every word in the song. */
+/** Plays from a tapped lyric line; provided by the player screen for touch input. */
+private val LocalLyricTap = staticCompositionLocalOf<((Int) -> Unit)?> { null }
+
 @Composable
 private fun LyricsRows(
     displayItems: List<LyricsDisplayItem>,
@@ -2009,10 +2044,16 @@ private fun LyricsRows(
     isStaticMode: Boolean,
     pronunciationLarger: Boolean,
 ) {
+    val onLyricTap = LocalLyricTap.current
     mountedRowsState.value.sorted().forEach { index ->
         val item = displayItems.getOrNull(index) ?: return@forEach
         key(item.key) {
-            Box(Modifier.layoutId(index).automationId("lyrics-row-$index")) {
+            val lineIndex = (item as? LyricsDisplayItem.Line)?.lineIndex
+            val tap = if (onLyricTap != null && lineIndex != null) {
+                // Touch: tapping a line plays from it, like confirming it with the remote.
+                Modifier.pointerInput(lineIndex) { detectTapGestures(onTap = { onLyricTap(lineIndex) }) }
+            } else Modifier
+            Box(Modifier.layoutId(index).automationId("lyrics-row-$index").then(tap)) {
             when (item) {
                 is LyricsDisplayItem.Line -> LyricsLineRow(
                     item = item,
