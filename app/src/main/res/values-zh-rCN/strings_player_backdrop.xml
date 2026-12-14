@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="player_backdrop_title">播放背景</string>
-    <string name="player_backdrop_hint">熔岩会随音乐律动；丝带以封面颜色缓缓飘动。</string>
+    <string name="player_backdrop_hint">熔岩和丝带都会随音乐律动，丝带的颜色取自封面。</string>
     <string name="player_backdrop_lava">背景：熔岩</string>
     <string name="player_backdrop_ribbon">背景：丝带</string>
 </resources>

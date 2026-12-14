@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="player_backdrop_title">Player background</string>
-    <string name="player_backdrop_hint">Lava follows the music; Ribbon drifts slowly in the cover\'s colors.</string>
+    <string name="player_backdrop_hint">Both follow the music; Ribbon drifts in the cover\'s colors.</string>
     <string name="player_backdrop_lava">Background: Lava</string>
     <string name="player_backdrop_ribbon">Background: Ribbon</string>
 </resources>
