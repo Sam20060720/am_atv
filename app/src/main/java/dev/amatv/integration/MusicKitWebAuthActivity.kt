@@ -22,6 +22,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.SslErrorHandler
+import android.net.http.SslError
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -266,6 +268,21 @@ class MusicKitWebAuthActivity : ComponentActivity() {
                         showStatus(getString(R.string.services_auth_page_failed,
                             error?.description ?: getString(R.string.services_unknown_error)))
                     }
+                }
+
+                override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                    // Never proceed past an invalid certificate. The default also
+                    // cancels, but silently: the TV is left on a blank page.
+                    handler?.cancel()
+                    val failingUrl = error?.url.orEmpty()
+                    diagnostics?.add("NETWORK", "TLS certificate error ${error?.primaryError}", failingUrl)
+                    Log.w(TAG, "Apple auth TLS error ${error?.primaryError}: ${resourceLabel(failingUrl)}")
+                    val clockInvalid = error?.primaryError in setOf(SslError.SSL_DATE_INVALID,
+                        SslError.SSL_NOTYETVALID, SslError.SSL_EXPIRED)
+                    // A TV without a battery-backed clock commonly boots with an old
+                    // date; every certificate then looks invalid. Name that cause.
+                    showStatus(if (clockInvalid) getString(R.string.services_auth_clock_invalid)
+                        else getString(R.string.services_auth_page_failed, getString(R.string.services_auth_certificate_invalid)))
                 }
 
                 override fun onReceivedHttpError(

@@ -84,4 +84,6 @@
     <string name="services_playback_channel_desc">后台媒体播放通知</string>
     <string name="services_station_restricted">此电台在你的 Apple Music 账号地区无法播放。</string>
     <string name="services_station_start_stalled">电台无法开始播放。这台电视可能无法完成 DRM（Widevine）初始化，或无法连接到串流。请检查网络后重试。</string>
+    <string name="services_auth_clock_invalid">无法打开 Apple 登录页：这台电视的日期与时间似乎不正确。请将日期与时间设为正确值（或开启自动校时）后重试。</string>
+    <string name="services_auth_certificate_invalid">证书错误</string>
 </resources>
