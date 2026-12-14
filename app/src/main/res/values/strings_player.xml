@@ -9,6 +9,7 @@
     <string name="player_lyrics_translation">Translation</string>
     <string name="player_lyrics_pronunciation">Pronunciation</string>
     <string name="player_lyrics_display_off">Off</string>
+    <string name="player_close">Close</string>
     <string name="player_queue">Play Queue</string>
     <string name="player_radio">Radio</string>
     <string name="player_state_playing">Playing</string>

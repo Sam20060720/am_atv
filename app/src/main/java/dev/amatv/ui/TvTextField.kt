@@ -5,6 +5,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,6 +36,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,6 +75,7 @@ internal fun TvTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val interactive = enabled && LocalFocusTargetsEnabled.current
+    val activate = rememberUpdatedState(onActivate)
     val interaction = remember { MutableInteractionSource() }
     var hasFocus by remember { mutableStateOf(false) }
     val hasHover by interaction.collectIsHoveredAsState()
@@ -144,7 +149,21 @@ internal fun TvTextField(
                 }
                 .onPlaced { if (!placed[0]) { placed[0] = true; entry?.targetReady() } }
                 .then(if (interactive && readOnly && onActivate != null) Modifier
-                    .pointerInput(onActivate) { detectTapGestures(onTap = { onActivate() }) }
+                    // BasicTextField's own tap handling sits inside this modifier and
+                    // consumes the tap, so watch it on the Initial pass without consuming.
+                    // Keyed on Unit: the press focuses the field and recomposes with a
+                    // new lambda, which would otherwise restart and drop the gesture.
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            while (true) {
+                                val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                                    .firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) { activate.value?.invoke(); break }
+                                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                            }
+                        }
+                    }
                     .semantics { onClick { onActivate(); true } } else Modifier)
                 .heightIn(min = minimumHeight)
                 .then(if (classic) Modifier.focusFrameTarget(focused, frameKey, 4.dp)

@@ -51,6 +51,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -2472,6 +2473,7 @@ fun AmAtvApp() {
                         LocalPlayerBackdropStyle provides playerBackdropStyle,
                     ) {
                     PlayerScreen(
+                        onClose = { if (destination == Destination.NowPlaying) destination = previousDestination },
                         track = track.copy(lyrics = currentLyricsLines),
                         positionAnchorMs = positionAnchorMs,
                         playStartedRealtimeMs = playStartedRealtimeMs,
@@ -2578,6 +2580,10 @@ fun AmAtvApp() {
                         onToggleAutoplay = { dispatchQueueAction(StartupQueueAction.ToggleInfinite) },
                         modifier = Modifier
                             .fillMaxSize()
+                            // A hidden, retained player stays composed above the browse
+                            // screens. Below them, its buttons and lyric rows can no
+                            // longer take the touches meant for browse.
+                            .zIndex(if (isPlayerVisible) 1f else -1f)
                             .focusProperties { canFocus = isNowPlaying }
                             .then(if (!isNowPlaying) Modifier.clearAndSetSemantics { } else Modifier)
                             .graphicsLayer {

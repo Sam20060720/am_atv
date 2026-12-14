@@ -15,7 +15,8 @@ import kotlin.math.sqrt
 /** Match the shipped area-based design scaling across Android TV density settings. */
 @Composable
 internal fun TvBrowseViewport(content: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // Dialog windows also use this viewport; their input never reaches the Activity.
+    BoxWithConstraints(Modifier.fillMaxSize().trackInputSource()) {
         val scale = sqrt(constraints.maxWidth.toFloat() * constraints.maxHeight / (960f * 540f))
         CompositionLocalProvider(LocalDensity provides Density(scale, LocalDensity.current.fontScale)) {
             content()

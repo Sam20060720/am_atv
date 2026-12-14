@@ -8,6 +8,10 @@ import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.HoverInteraction
@@ -192,6 +196,11 @@ fun FocusSurface(
     val pressInteraction = if (deferredInteraction != null) deferredInteraction.pressed
         else interaction.collectIsPressedAsState().value
     val inputFocused = focused && interactive
+    // Touch users get no TV focus styling: no frame, lift or fill on the last
+    // focused card while a finger scrolls. Focus itself, and its return logic,
+    // are unchanged, so the first remote key shows the highlight again.
+    val touchMode = LastInput.touch
+    val shownFocus = inputFocused && !touchMode
     val hovered = hoverInteraction && feedbackEnabled
     val pressed = pressInteraction && feedbackEnabled
     val visualsStarted = deferredInteraction == null || deferredInteraction.activated
@@ -203,7 +212,7 @@ fun FocusSurface(
             }
         }
     }
-    val active = inputFocused || hovered
+    val active = shownFocus || hovered
     if (!interactive) {
         LaunchedEffect(Unit) {
             // Keep the native focus observation intact. Disabling a retained
@@ -246,7 +255,7 @@ fun FocusSurface(
             active -> focusedScale
             else -> 1f
         }
-    } else if (inputFocused) focusedScale else 1f
+    } else if (shownFocus) focusedScale else 1f
     val scaleSpec: FiniteAnimationSpec<Float> = when (motionStyle) {
         FocusMotionStyle.Immediate -> snap()
         FocusMotionStyle.Television -> tween(
@@ -270,8 +279,8 @@ fun FocusSurface(
             LaunchedEffect(scaleAnimation, targetScale, motionStyle) {
                 scaleAnimation.animateTo(targetScale, scaleSpec)
             }
-            LaunchedEffect(progressAnimation, inputFocused, motionStyle) {
-                progressAnimation.animateTo(if (inputFocused) 1f else 0f, progressSpec)
+            LaunchedEffect(progressAnimation, shownFocus, motionStyle) {
+                progressAnimation.animateTo(if (shownFocus) 1f else 0f, progressSpec)
             }
             focusScale = scaleAnimation.asState()
             focusProgress = progressAnimation.asState()
@@ -286,7 +295,7 @@ fun FocusSurface(
             label = "focus-scale",
         )
         focusProgress = animateFloatAsState(
-            targetValue = if (inputFocused) 1f else 0f,
+            targetValue = if (shownFocus) 1f else 0f,
             animationSpec = progressSpec,
             label = "focus-progress",
         )
@@ -332,7 +341,7 @@ fun FocusSurface(
     if (visualsStarted) SideEffect {
         contentEntry?.targetFocused(contentRequester, inputFocused)
         if (inputFocused) contentEntry?.requester = contentRequester
-        if (inputFocused && frameEnabled) frameGeometry.bounds?.let { bounds ->
+        if (shownFocus && frameEnabled) frameGeometry.bounds?.let { bounds ->
             frameController?.report(
                 frameKey,
                 bounds, cornerRadiusPx, frameVisibility, frameTransform, scrollPlacement,
@@ -356,8 +365,12 @@ fun FocusSurface(
         }
         reportMenuAnchor()
     }
-    val click = { rememberActivationSource(); onClick() }
-    val longClick = onLongClick?.let { action -> { rememberActivationSource(); action() } }
+    // A finger that travelled was scrolling or dragging, not pointing at this card.
+    // Compose's clickables cancel only when a scroll container consumes the motion,
+    // so a drag across a row it cannot scroll would open the card or its menu.
+    val pointerTravelled = remember { booleanArrayOf(false) }
+    val click = { if (!pointerTravelled[0]) { rememberActivationSource(); onClick() } }
+    val longClick = onLongClick?.let { action -> { if (!pointerTravelled[0]) { rememberActivationSource(); action() } } }
 
     Box(
         modifier = Modifier.onPreviewKeyEvent { event ->
@@ -380,7 +393,7 @@ fun FocusSurface(
                 placedCoordinates[0] = coordinates
                 val bounds = coordinates.focusFrameBounds()
                 frameGeometry.bounds = bounds
-                if (inputFocused) frameController?.report(
+                if (shownFocus) frameController?.report(
                     frameKey, bounds, cornerRadiusPx, frameVisibility, frameTransform, scrollPlacement,
                 )
             } else Modifier.onPlaced { coordinates ->
@@ -440,7 +453,7 @@ fun FocusSurface(
                     // Keep keyboard focus there equally visible, while normal
                     // browse focus continues to use only its shared overlay.
                     val focusOpacity = if (localFrameFallback) focusProgress.value else 0f
-                    val hoverOpacity = if (hovered && !inputFocused) 0.45f else 0f
+                    val hoverOpacity = if (hovered && !shownFocus) 0.45f else 0f
                     maxOf(focusOpacity, hoverOpacity) * (frameVisibility?.value ?: 1f)
                 }
             } else Modifier)
@@ -453,7 +466,7 @@ fun FocusSurface(
                     deferredInteraction?.activate()
                     contentEntry?.requester = contentRequester
                 }
-                if (it.isFocused && interactive && frameEnabled) {
+                if (it.isFocused && interactive && frameEnabled && !touchMode) {
                     frameGeometry.bounds?.let { bounds ->
                         frameController?.report(
                             frameKey, bounds, cornerRadiusPx, frameVisibility, frameTransform, scrollPlacement,
@@ -464,6 +477,26 @@ fun FocusSurface(
                 }
             }
             .hoverable(interactionSource = interaction, enabled = feedbackEnabled)
+            .then(if (interactive) Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    pointerTravelled[0] = false
+                    while (true) {
+                        val change = awaitPointerEvent(PointerEventPass.Initial).changes
+                            .firstOrNull { it.id == down.id } ?: break
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                            pointerTravelled[0] = true
+                        }
+                        if (!change.pressed) {
+                            // The clickable decides on this same release; forget the
+                            // travel only after every pass has seen it.
+                            if (pointerTravelled[0]) awaitPointerEvent(PointerEventPass.Final)
+                            break
+                        }
+                    }
+                    pointerTravelled[0] = false
+                }
+            } else Modifier)
             .then(if (onLongClick == null) Modifier.clickable(
                 enabled = interactive, interactionSource = interaction, indication = null, onClick = click,
             ) else Modifier.combinedClickable(
@@ -474,7 +507,7 @@ fun FocusSurface(
             .then(if (deferIdleVisuals && padding == ZeroFocusPadding) Modifier else Modifier.padding(padding)),
         content = {
             CompositionLocalProvider(LocalFocusSurfaceProgress provides focusProgress) {
-                content(inputFocused)
+                content(shownFocus)
             }
         },
     )

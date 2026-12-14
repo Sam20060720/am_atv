@@ -71,6 +71,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DontMemoize
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
@@ -100,6 +101,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LastBaseline
@@ -238,8 +246,11 @@ fun PlayerScreen(
     onLyricPronunciationLanguageChange: (String) -> Unit = {},
     canSeek: Boolean = true,
     feedbackInput: PlaybackFeedbackInput? = null,
+    /** Leaves Now Playing, as Back does once the controls are hidden. Shown to touch users only. */
+    onClose: (() -> Unit)? = null,
 ) {
     val classic = LocalInterfaceStyle.current == InterfaceStyle.Classic
+    val touchMode = LastInput.touch
     val seekEnabled = canSeek && track.durationMs > 0L
     val queueForwardStep = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val openCatalogActions = LocalCatalogActionMenu.current
@@ -276,6 +287,17 @@ fun PlayerScreen(
     var controlKeyHeld by remember { mutableStateOf(false) }
     var selectedLyricIndex by remember(playbackSelectionKey) {
         mutableIntStateOf(-1)
+    }
+    var lyricTouchHold by remember(playbackSelectionKey) { mutableStateOf(false) }
+    var lyricTouchEpoch by remember { mutableIntStateOf(0) }
+    LaunchedEffect(lyricTouchEpoch, lyricTouchHold) {
+        if (!lyricTouchHold) return@LaunchedEffect
+        delay(4_000L)
+        lyricTouchHold = false
+        if (navigationZone == PlayerNavigationZone.Lyrics) {
+            selectedLyricIndex = -1
+            if (controlsVisible) navigationZone = PlayerNavigationZone.Controls
+        }
     }
     var isScrubbing by remember(playbackSelectionKey) { mutableStateOf(false) }
     var scrubPositionMs by remember(playbackSelectionKey) { mutableLongStateOf(0L) }
@@ -600,8 +622,51 @@ fun PlayerScreen(
     }
     val tapLyric = remember { arrayOfNulls<(Int) -> Unit>(1) }
     tapLyric[0] = { index ->
-        if (isActiveScreen && !showLyricsSettings && activateLyric(index)) controlsActivity++
+        // With the controls hidden, a first tap anywhere only brings them back;
+        // jumping playback needs a visible player or a line chosen by dragging.
+        if (!controlsVisible && selectedLyricIndex < 0) toggleControlsByTouch()
+        else if (isActiveScreen && !showLyricsSettings && activateLyric(index)) {
+            lyricTouchHold = false
+            controlsActivity++
+        }
     }
+
+    // A finger drags the lyrics the way the remote's Up/Down browses them: the
+    // selected line follows, a tap on it plays from there, and an idle pause
+    // returns the view to the sung line.
+    fun moveLyricByTouch(delta: Int) {
+        if (!isActiveScreen || showLyricsSettings || displayedLyrics.isEmpty()) return
+        selectedLyricIndex = (lyricSelectionOrigin() + delta).coerceIn(displayedLyrics.indices)
+        navigationZone = PlayerNavigationZone.Lyrics
+        lyricTouchHold = false
+        controlsActivity++
+    }
+    fun endLyricTouch() {
+        if (selectedLyricIndex < 0) return
+        lyricTouchHold = true
+        lyricTouchEpoch++
+    }
+    // Fresh each composition: a memoized reference would keep the first, empty lyrics.
+    val dragLyrics = rememberUpdatedState(@DontMemoize { delta: Int -> moveLyricByTouch(delta) })
+    val releaseLyrics = rememberUpdatedState(@DontMemoize { endLyricTouch() })
+
+    // The progress bar follows the finger; lifting it seeks once, as the remote's confirm does.
+    fun scrubByTouch(positionMs: Long) {
+        if (!isActiveScreen || !seekEnabled) return
+        isScrubbing = true
+        scrubPositionMs = positionMs.coerceIn(0L, track.durationMs)
+        navigationZone = PlayerNavigationZone.ProgressBar
+        controlsActivity++
+    }
+    fun finishScrubByTouch(commit: Boolean) {
+        if (!isScrubbing) return
+        isScrubbing = false
+        if (commit && isActiveScreen && seekEnabled) onSeekBy(scrubPositionMs - playbackPosition.value)
+        controlsActivity++
+    }
+    val toggleByTouch = rememberUpdatedState(@DontMemoize { toggleControlsByTouch() })
+    val scrubTo = rememberUpdatedState(@DontMemoize { positionMs: Long -> scrubByTouch(positionMs) })
+    val finishScrub = rememberUpdatedState(@DontMemoize { commit: Boolean -> finishScrubByTouch(commit) })
 
     CompositionLocalProvider(
         LocalFocusTargetsEnabled provides (LocalFocusTargetsEnabled.current && !showLyricsSettings),
@@ -613,7 +678,32 @@ fun PlayerScreen(
             .automationId(if (isActiveScreen) "player-screen" else "player-retained")
             // Controls, queue rows and lyric lines handle their own taps first.
             .then(if (isActiveScreen) Modifier.pointerInput(Unit) {
-                detectTapGestures(onTap = { toggleControlsByTouch() })
+                // Unlike detectTapGestures, a finger that travelled is a swipe, not a tap.
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                    if ((up.position - down.position).getDistance() < viewConfiguration.touchSlop) {
+                        up.consume()
+                        toggleByTouch.value()
+                    }
+                }
+            } else Modifier)
+            .then(if (isActiveScreen && presentation == PlayerPresentation.Lyrics && displayedLyrics.isNotEmpty()) {
+                Modifier.pointerInput(Unit) {
+                    val step = 52.dp.toPx()
+                    var carried = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { carried = 0f },
+                        onDragEnd = { releaseLyrics.value() },
+                        onDragCancel = { releaseLyrics.value() },
+                    ) { change, dragAmount ->
+                        change.consume()
+                        carried += dragAmount
+                        // Finger up reveals later lines, as on a phone.
+                        while (carried <= -step) { carried += step; dragLyrics.value(1) }
+                        while (carried >= step) { carried -= step; dragLyrics.value(-1) }
+                    }
+                }
             } else Modifier)
             .drawWithContent {
                 if (showLyricsSettings && !classic && Build.VERSION.SDK_INT >= 31 && !lowPerformanceMode) {
@@ -1003,12 +1093,31 @@ fun PlayerScreen(
                             bottom = if (classic) 26.dp else 25.dp,
                             top = if (classic) 36.dp else 30.dp),
                 ) {
-                    TvPlaybackProgress(
-                        positionState = playbackPosition,
-                        durationMs = track.durationMs,
-                        isFocused = seekEnabled && navigationZone == PlayerNavigationZone.ProgressBar,
-                        scrubPositionMs = if (isScrubbing) scrubPositionMs else null,
-                    )
+                    Box(Modifier.fillMaxWidth().pointerInput(seekEnabled, track.durationMs) {
+                        if (!seekEnabled) return@pointerInput
+                        val duration = track.durationMs
+                        fun at(x: Float) = ((x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) * duration).toLong()
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            down.consume()
+                            scrubTo.value(at(down.position.x))
+                            var lifted = false
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) { lifted = true; break }
+                                scrubTo.value(at(change.position.x))
+                            }
+                            finishScrub.value(lifted)
+                        }
+                    }) {
+                        TvPlaybackProgress(
+                            positionState = playbackPosition,
+                            durationMs = track.durationMs,
+                            isFocused = seekEnabled && navigationZone == PlayerNavigationZone.ProgressBar,
+                            scrubPositionMs = if (isScrubbing) scrubPositionMs else null,
+                        )
+                    }
                     Spacer(Modifier.height(if (classic) 8.dp else 8.5.dp))
                     Row(
                         Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -1096,6 +1205,17 @@ fun PlayerScreen(
                         }
                     }
                 }
+            }
+        }
+
+        if (onClose != null && touchMode && isActiveScreen) {
+            chromeTransition.AnimatedVisibility(
+                visible = { it.controlsVisible },
+                enter = fadeIn(tween(280, easing = MotionTokens.KaraokeLineEasing)),
+                exit = fadeOut(tween(300, easing = LinearEasing)),
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 32.dp, top = 24.dp),
+            ) {
+                TouchCloseButton(onClick = onClose)
             }
         }
 
@@ -3605,6 +3725,26 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawKaraokeFlexboxM
             startAlpha = if (isRtl) unlitAlpha else effectiveLitAlpha,
             endAlpha = if (isRtl) effectiveLitAlpha else unlitAlpha,
         )
+    }
+}
+
+/** Touch-only way out of Now Playing; a remote uses Back. */
+@Composable
+private fun TouchCloseButton(onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        Modifier
+            .automationId("player-close")
+            .size(44.dp)
+            .graphicsLayer { val scale = if (pressed) 0.92f else 1f; scaleX = scale; scaleY = scale }
+            .background(Color.White.copy(alpha = if (pressed) 0.24f else 0.14f), CircleShape)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button,
+                onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = stringResource(R.string.player_close),
+            tint = Color.White, modifier = Modifier.size(30.dp))
     }
 }
 

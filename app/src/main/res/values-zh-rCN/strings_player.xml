@@ -9,6 +9,7 @@
     <string name="player_lyrics_translation">翻译</string>
     <string name="player_lyrics_pronunciation">发音</string>
     <string name="player_lyrics_display_off">关闭</string>
+    <string name="player_close">关闭</string>
     <string name="player_queue">播放队列</string>
     <string name="player_radio">电台</string>
     <string name="player_state_playing">播放中</string>

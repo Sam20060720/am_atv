@@ -146,6 +146,8 @@ internal fun FocusFrameOverlay(controller: FocusFrameController) {
 
     Canvas(Modifier.fillMaxSize()) {
         frame.longValue // Frame changes invalidate drawing only.
+        // A finger, not a remote, is in use: a frame would only trail scrolled content.
+        if (LastInput.touch) return@Canvas
         val sampled = retained[0] ?: return@Canvas
         val sampledRect = sampledBounds[0] ?: return@Canvas
         // Placement can run after the frame-clock callback. Use the newest

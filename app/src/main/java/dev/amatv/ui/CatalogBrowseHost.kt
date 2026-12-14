@@ -357,7 +357,7 @@ internal fun BrowseShell(
             // The player's Always-focusable root can own focus in touch mode;
             // clickable cards cannot. Back/pointer return does not itself
             // leave touch mode, so establish keyboard eligibility before entry.
-            inputModeManager.requestInputMode(InputMode.Keyboard)
+            if (!LastInput.touch) inputModeManager.requestInputMode(InputMode.Keyboard)
             // The active page will acknowledge its own control; a retained
             // player/root group cannot complete this return on its behalf.
             enterContent()
@@ -434,7 +434,7 @@ internal fun BrowseShell(
         navigationEntry.hasFocusedTarget, focusRequest.owner.preferredReturnRequester,
         if (focusRequest.pending) focusRequest.owner.targetReadyRevision else 0,
         isBrowseVisible, windowFocused, modalVisible, switchingTab, resetRootPending,
-        settingsFocusPending, navigationExpanded, inputModeManager.inputMode) {
+        settingsFocusPending, navigationExpanded, inputModeManager.inputMode, LastInput.touch) {
         if (!isBrowseVisible || !windowFocused || modalVisible || switchingTab || resetRootPending || settingsFocusPending) return@LaunchedEffect
         if (focusRequest.owner !== activeContentEntry && focusRequest.owner !== navigationEntry) return@LaunchedEffect
         if (!focusRequest.pending) {
@@ -451,6 +451,9 @@ internal fun BrowseShell(
             return@LaunchedEffect
         }
         if (focusHandoff.acknowledge(focusRequest)) return@LaunchedEffect
+        // A finger needs no remote focus, and moving focus would scroll the page
+        // under it. Keep the request; the first remote key completes it.
+        if (LastInput.touch) return@LaunchedEffect
         inputModeManager.requestInputMode(InputMode.Keyboard)
         if (!activeContentEntry.hasFocusedTarget && !navigationEntry.hasFocusedTarget) upBoundary.release()
         withFrameNanos { }
