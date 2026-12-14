@@ -82,7 +82,7 @@ internal class AppleAudioAssetResolver(
                         as? AssetSessionResolution.Matched)?.session
                 }
                 val session = sessions.firstOrNull() ?: return@withTimeoutOrNull null
-                val certificate = session.certificateUrl?.let { readCertificate(it) }
+                val certificate = session.certificateUrl?.let { readAppleCertificate(it) }
                 if (selection.atmosEnabled) {
                     // The public web bearer is used for catalog metadata only. Licenses still
                     // use this app's developer credential and this account's user token.
@@ -110,7 +110,7 @@ internal class AppleAudioAssetResolver(
                     val rendition = renditions(sameResponse.manifestUrl)
                         ?.let { chooseAudioRendition(it, selection, atmosOnly = false) } ?: continue
                     val ownCertificate = if (sameResponse === session) certificate
-                        else sameResponse.certificateUrl?.let { readCertificate(it) }
+                        else sameResponse.certificateUrl?.let { readAppleCertificate(it) }
                     buildAsset(rendition, sameResponse, ownCertificate, songId, sameResponse = true)
                         ?.let { return@withTimeoutOrNull it }
                 }
@@ -184,50 +184,9 @@ internal class AppleAudioAssetResolver(
             session.takeIf { sameResponse }, rendition.isDolbyAtmos)
     }
 
-    /** Binary certificate read uses the same bounded/cancellable client without text decoding. */
-    private suspend fun readCertificate(url: String): ByteArray? {
-        require(assetHttpsUri(url) != null)
-        return suspendCancellableCoroutine { continuation ->
-            val call = playbackCatalogHttpClient.newCall(Request.Builder().url(url).build())
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, error: IOException) {
-                    if (continuation.isActive) continuation.resumeWith(Result.failure(error))
-                }
-
-                override fun onResponse(call: Call, response: Response) {
-                    try {
-                        val bytes = response.use {
-                            if (!continuation.isActive) return
-                            if (it.code != 200) return@use null
-                            val body = it.body ?: return@use null
-                            require(body.contentLength() <= MAX_CERTIFICATE_BYTES)
-                            body.byteStream().use { input ->
-                                val output = ByteArrayOutputStream()
-                                val buffer = ByteArray(8192)
-                                while (true) {
-                                    if (!continuation.isActive) return
-                                    val count = input.read(buffer)
-                                    if (count < 0) break
-                                    require(output.size() + count <= MAX_CERTIFICATE_BYTES)
-                                    output.write(buffer, 0, count)
-                                }
-                                output.toByteArray().takeIf { result -> result.isNotEmpty() }
-                            }
-                        }
-                        continuation.resumeWith(Result.success(bytes))
-                    } catch (error: Exception) {
-                        if (continuation.isActive) continuation.resumeWith(Result.failure(error))
-                    }
-                }
-            })
-        }
-    }
-
     companion object {
         private const val MAX_JSON_BYTES = 512 * 1024
         private const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
-        private const val MAX_CERTIFICATE_BYTES = 64 * 1024L
         // Preserve the request contract used by the full-track playback research.
         private const val PLAYBACK_USER_AGENT = "Mozilla/5.0 (Linux; Android 12; TV) " +
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142 Safari/537.36"
@@ -251,4 +210,46 @@ internal fun chooseAudioRendition(
     val measured = aac.filter { it.bandwidth in 1 until Long.MAX_VALUE }.ifEmpty { aac }
     if (selection.quality == AudioQuality.Efficient) measured.minByOrNull { it.bandwidth }
     else measured.maxByOrNull { it.bandwidth }
+}
+
+private const val MAX_APPLE_CERTIFICATE_BYTES = 64 * 1024L
+
+/** Binary certificate read uses the same bounded/cancellable client without text decoding. */
+internal suspend fun readAppleCertificate(url: String): ByteArray? {
+    require(assetHttpsUri(url) != null)
+    return suspendCancellableCoroutine { continuation ->
+        val call = playbackCatalogHttpClient.newCall(Request.Builder().url(url).build())
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, error: IOException) {
+                if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val bytes = response.use {
+                        if (!continuation.isActive) return
+                        if (it.code != 200) return@use null
+                        val body = it.body ?: return@use null
+                        require(body.contentLength() <= MAX_APPLE_CERTIFICATE_BYTES)
+                        body.byteStream().use { input ->
+                            val output = ByteArrayOutputStream()
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                if (!continuation.isActive) return
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                require(output.size() + count <= MAX_APPLE_CERTIFICATE_BYTES)
+                                output.write(buffer, 0, count)
+                            }
+                            output.toByteArray().takeIf { result -> result.isNotEmpty() }
+                        }
+                    }
+                    continuation.resumeWith(Result.success(bytes))
+                } catch (error: Exception) {
+                    if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+                }
+            }
+        })
+    }
 }

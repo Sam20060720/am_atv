@@ -191,6 +191,8 @@ fun AmAtvApp() {
     var catalogQueueActionEntryId by remember { mutableStateOf<Long?>(null) }
     val catalogModalInput = remember { CatalogModalInputGate() }
     var exitConfirmationVisible by remember { mutableStateOf(false) }
+    /** A music video plays in its own window, outside the song queue and Now Playing. */
+    var musicVideo by remember { mutableStateOf<Track?>(null) }
     var catalogDetailIntent by remember { mutableStateOf<CatalogDetailIntent?>(null) }
     var catalogDeletedResource by remember { mutableStateOf<CatalogResourceRef?>(null) }
     var catalogModalExitToken by remember { mutableIntStateOf(0) }
@@ -1174,6 +1176,12 @@ fun AmAtvApp() {
             return
         }
         pendingAuthentication.clear()
+        if (nextTrack.catalogKind == CatalogKind.MusicVideo) {
+            // The song stays paused where it was; Back from the video returns here.
+            if (isPlaying) pausePlayback()
+            musicVideo = nextTrack
+            return
+        }
         supersedeStartupQueueWithNewContext()
         ++selectionGeneration
         if (destination != Destination.NowPlaying) previousDestination = destination
@@ -1185,7 +1193,9 @@ fun AmAtvApp() {
             canSkipPrevious = false
             listOf(nextTrack)
         } else if (contextQueue.isNotEmpty()) {
-            contextQueue.map(::withCachedLyrics)
+            // Videos open in their own player; the song queue skips over them.
+            contextQueue.filter { it.catalogKind != CatalogKind.MusicVideo }.ifEmpty { listOf(nextTrack) }
+                .map(::withCachedLyrics)
         } else if (MockCatalog.isDemoTrack(nextTrack)) {
             MockCatalog.tracks
         } else {
@@ -1208,9 +1218,17 @@ fun AmAtvApp() {
 
     fun playCollection(request: dev.amatv.playback.CollectionPlaybackRequest) {
         val collection = request.collection
-        val tracks = request.tracks
         val shuffle = request.shuffle
-        val index = request.startIndex
+        if (request.tracks.isEmpty() || request.startIndex !in request.tracks.indices) return
+        val chosen = request.tracks[request.startIndex]
+        if (!shuffle && chosen.catalogKind == CatalogKind.MusicVideo) {
+            playTrack(chosen)
+            return
+        }
+        // A playlist can mix videos into its songs; only the songs join the audio queue.
+        val tracks = request.tracks.filter { it.catalogKind != CatalogKind.MusicVideo }
+        val index = if (shuffle) request.startIndex.coerceAtMost(tracks.lastIndex)
+            else tracks.indexOf(chosen)
         if (tracks.isEmpty() || index !in tracks.indices) return
         if (connectionState != MusicConnectionState.SignedIn) {
             pendingAuthentication.remember(PendingAuthenticationAction.PlayCollection(request, destination))
@@ -2684,7 +2702,8 @@ fun AmAtvApp() {
                         },
                         onQueue = if (queueState.current != null && item.catalogKind in setOf(
                                 CatalogKind.Song, CatalogKind.Album, CatalogKind.Playlist)) { playNext ->
-                            val entries = if (item.openAction == CatalogOpenAction.Collection) services.collectionPlaybackTracks(item) else listOf(item)
+                            val entries = (if (item.openAction == CatalogOpenAction.Collection) services.collectionPlaybackTracks(item) else listOf(item))
+                                .filter { it.catalogKind != CatalogKind.MusicVideo }
                             kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             check(queueController.state.value.sessionId == enqueueSession)
                             check(if (playNext) queueController.enqueueNext(entries) else queueController.enqueueLast(entries))
@@ -2702,6 +2721,9 @@ fun AmAtvApp() {
                     onRetry = { closePhoneSignIn(); startPhoneSignIn() },
                     onDismiss = { pendingAuthentication.clear(); pendingAuthAttempt = null; closePhoneSignIn() },
                 )
+                musicVideo?.let { video ->
+                    MusicVideoScreen(video, services::openMusicVideo, onClose = { musicVideo = null })
+                }
                 if (exitConfirmationVisible) AppExitDialog(
                     backgroundPlayback = wantsPlayback || isPlaying,
                     inputGate = catalogModalInput,

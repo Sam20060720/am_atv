@@ -4,10 +4,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Base64
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.DrmInitData
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -15,23 +13,15 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioCapabilities
-import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
-import androidx.media3.exoplayer.drm.ExoMediaDrm
-import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import dev.amatv.R
 import dev.amatv.i18n.AppText
-import dev.amatv.integration.audio.AppleWidevineCallback
-import dev.amatv.integration.audio.ContentIdExtractorFactory
-import dev.amatv.integration.audio.HlsContentIdResolver
+import dev.amatv.integration.audio.appleWidevineHlsFactory
+import dev.amatv.integration.audio.staticReferenceLookup
 import dev.amatv.model.Track
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -243,72 +233,14 @@ internal class AppleHlsPlayer(context: Context) {
         if (Looper.myLooper() == Looper.getMainLooper()) action() else main.post(action)
     }
 
-    private fun mediaSourceFactory(asset: AppleAudioAsset, developer: String, user: String): HlsMediaSource.Factory {
-        val routes = ConcurrentHashMap<String, String>()
-        val sessions = ConcurrentHashMap<String, String>()
-        val references = asset.contentReferences.distinct().map { reference ->
-            reference to Base64.decode(reference.substringAfter(','), Base64.DEFAULT)
-        }
-        require(references.isNotEmpty()) { "Missing content reference" }
-        val callback = AppleWidevineCallback(asset.licenseEndpoint, developer, user, asset.songId,
-            contentReferenceForRequest = { challenge ->
-                checkNotNull(routes.remove(digest(challenge))) { "Unmatched DRM request" }
-            }, assetSession = asset.assetSession)
-        val manager = DefaultDrmSessionManager.Builder()
-            .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID) { uuid ->
-                val framework = FrameworkMediaDrm.newInstance(uuid)
-                try {
-                    asset.widevineCertificate?.let { certificate ->
-                        framework.setPropertyByteArray("serviceCertificate", certificate)
-                        framework.setPropertyString("privacyMode", "enable")
-                    }
-                } catch (error: Throwable) {
-                    // A failed provider is never handed to the session manager to release.
-                    framework.release()
-                    throw error
-                }
-                object : ExoMediaDrm by framework {
-                    override fun getKeyRequest(scope: ByteArray, schemeDatas: List<DrmInitData.SchemeData>?,
-                        keyType: Int, optionalParameters: HashMap<String, String>?): ExoMediaDrm.KeyRequest {
-                        val response = framework.getKeyRequest(scope, schemeDatas, keyType, optionalParameters)
-                        val matches = schemeDatas.orEmpty().mapNotNull { scheme ->
-                            references.singleOrNull { (_, init) -> init.contentEquals(scheme.data) }?.first
-                        }.distinct()
-                        val scopeKey = digest(scope)
-                        // Only a previously-bound session can resolve an init-data-free renewal.
-                        val reference = matches.singleOrNull()
-                            ?: sessions[scopeKey].takeIf { schemeDatas.isNullOrEmpty() }
-                        if (reference != null) {
-                            sessions[scopeKey] = reference
-                            routes[digest(response.data)] = reference
-                        }
-                        return response
-                    }
-
-                    override fun closeSession(sessionId: ByteArray) {
-                        sessions.remove(digest(sessionId))
-                        framework.closeSession(sessionId)
-                    }
-                }
-            }
-            .setMultiSession(true)
-            // MusicServices owns the single fallback; never loop on rejected authorization.
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
-            .build(callback)
-        val identifiers = HlsContentIdResolver()
-        return HlsMediaSource.Factory(identifiers.dataSourceFactory(DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(8_000).setReadTimeoutMs(8_000)))
-            .setPlaylistParserFactory(identifiers.playlistFactory())
-            .setExtractorFactory(ContentIdExtractorFactory(identifiers::currentId) { _, _ -> })
-            .setDrmSessionManagerProvider { manager }
-    }
+    private fun mediaSourceFactory(asset: AppleAudioAsset, developer: String, user: String): HlsMediaSource.Factory =
+        appleWidevineHlsFactory(asset.licenseEndpoint, asset.widevineCertificate, asset.songId, developer, user,
+            asset.assetSession, staticReferenceLookup(asset.contentReferences))
 
     private companion object {
         const val POLL_MS = 250L
         const val BUFFER_TIMEOUT_MS = 30_000L
         val MUSIC_ATTRIBUTES = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
-        fun digest(data: ByteArray): String = Base64.encodeToString(
-            MessageDigest.getInstance("SHA-256").digest(data), Base64.NO_WRAP)
     }
 }

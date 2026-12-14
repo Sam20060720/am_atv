@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="music_video_unavailable">This music video isn\'t available for your account or region.</string>
+    <string name="music_video_network">Couldn\'t load the music video. Check your connection and try again.</string>
+    <string name="music_video_authorization">Apple Music didn\'t authorize this video. Make sure your subscription is active.</string>
+    <string name="music_video_unsupported">This TV can\'t play this protected video.</string>
+    <string name="music_video_failed">The music video stopped unexpectedly.</string>
+    <string name="music_video_back_hint">Press Back to close</string>
+    <string name="music_video_play">Play</string>
+    <string name="music_video_pause">Pause</string>
+</resources>

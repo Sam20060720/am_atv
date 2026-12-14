@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="music_video_unavailable">你的账号或地区无法播放这支音乐视频。</string>
+    <string name="music_video_network">无法加载音乐视频，请检查网络连接后重试。</string>
+    <string name="music_video_authorization">Apple Music 未授权播放这支视频，请确认订阅仍有效。</string>
+    <string name="music_video_unsupported">这台电视无法播放这支受保护的视频。</string>
+    <string name="music_video_failed">音乐视频播放意外中断。</string>
+    <string name="music_video_back_hint">按返回键关闭</string>
+    <string name="music_video_play">播放</string>
+    <string name="music_video_pause">暂停</string>
+</resources>

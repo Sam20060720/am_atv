@@ -176,7 +176,23 @@ class MusicServices(context: Context) : RecommendationProvider {
     val catalogCharts get() = api.catalogCharts
     val mediaCapabilities get() = bridge.mediaCapabilities
     val presentationCapabilities get() = CatalogPresentationCapabilities(mediaCapabilities,
+        videoRendererInstalled = musicVideoPlaybackAvailable,
         stationWebPlaybackAvailable = stationPlayer.available)
+    private val musicVideoPlaybackAvailable by lazy { MusicVideoSession.deviceSupported() }
+    private val musicVideos = AppleMusicVideoResolver()
+
+    /** Resolves one music video for the app-owned video player; it never joins the audio queue. */
+    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
+    suspend fun openMusicVideo(video: Track): Result<MusicVideoSession> = withContext(Dispatchers.IO) {
+        val userToken = tokenStore.readUserToken()
+            ?: return@withContext Result.failure(MusicVideoUnavailable(MusicVideoFailure.Authorization))
+        val developerToken = developerTokens.token()
+        when (val resolved = musicVideos.resolve(video, developerToken, userToken)) {
+            is MusicVideoResolution.Ready -> Result.success(MusicVideoSession(resolved.asset, developerToken, userToken))
+            MusicVideoResolution.Unavailable -> Result.failure(MusicVideoUnavailable(MusicVideoFailure.Unavailable))
+            MusicVideoResolution.Failed -> Result.failure(MusicVideoUnavailable(MusicVideoFailure.Network))
+        }
+    }
 
     private val appleLyrics = AppleMusicLyricsClient(
         storefrontProvider = api::userStorefront,

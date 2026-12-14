@@ -18,6 +18,7 @@ import androidx.media3.extractor.TrackOutput
 @UnstableApi
 internal class ContentIdExtractorFactory(
     private val currentContentId: () -> ByteArray?,
+    private val trackTypes: Set<Int> = setOf(C.TRACK_TYPE_AUDIO),
     private val onEncryptedSample: (TrackOutput.CryptoData, TrackOutput.CryptoData) -> Unit = { _, _ -> },
 ) : HlsExtractorFactory {
     private val delegate = DefaultHlsExtractorFactory()
@@ -44,7 +45,7 @@ internal class ContentIdExtractorFactory(
                             override fun sampleMetadata(timeUs: Long, flags: Int, size: Int,
                                 offset: Int, cryptoData: TrackOutput.CryptoData?) {
                                 var forwarded = cryptoData
-                                if (type == C.TRACK_TYPE_AUDIO && cryptoData != null &&
+                                if (type in trackTypes && cryptoData != null &&
                                     flags and C.BUFFER_FLAG_ENCRYPTED != 0 &&
                                     cryptoData.encryptionKey.size == 16 && cryptoData.encryptionKey.all { it == 0.toByte() }) {
                                     val id = currentContentId() ?: throw ParserException.createForUnsupportedContainerFeature(
@@ -57,7 +58,7 @@ internal class ContentIdExtractorFactory(
                                     }
                                     forwarded = outputCrypto
                                 }
-                                if (type == C.TRACK_TYPE_AUDIO && forwarded != null && forwarded != previous) {
+                                if (type in trackTypes && forwarded != null && forwarded != previous) {
                                     previous = forwarded
                                     onEncryptedSample(cryptoData!!, forwarded)
                                 }

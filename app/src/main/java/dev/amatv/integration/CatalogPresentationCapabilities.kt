@@ -11,7 +11,7 @@ import dev.amatv.model.Track
  */
 data class CatalogPresentationCapabilities(
     val native: NativeMediaCapabilities,
-    /** Must be enabled only when the app has installed a real native video surface path. */
+    /** The app's own Widevine video player can run on this device (the SDK has no video route). */
     val videoRendererInstalled: Boolean = false,
     /** No vocal-isolation control is exposed by the bundled Android SDK. */
     val canSing: Boolean = false,
@@ -19,7 +19,7 @@ data class CatalogPresentationCapabilities(
     val stationWebPlaybackAvailable: Boolean = false,
 ) {
     val canPlayStation: Boolean get() = native.catalogStations || stationWebPlaybackAvailable
-    val canPlayMusicVideo: Boolean get() = native.musicVideos && videoRendererInstalled
+    val canPlayMusicVideo: Boolean get() = videoRendererInstalled
 
     fun canOpen(track: Track): Boolean = when (track.catalogKind) {
         CatalogKind.Station -> canPlayStation
@@ -29,7 +29,8 @@ data class CatalogPresentationCapabilities(
 
     fun supports(destination: Destination): Boolean = when (destination) {
         Destination.Sing -> canSing
-        Destination.Videos -> canPlayMusicVideo
+        // Videos are opened from search, artists and charts; there is no dedicated video tab yet.
+        Destination.Videos -> false
         Destination.Radio -> canPlayStation
         else -> true
     }
