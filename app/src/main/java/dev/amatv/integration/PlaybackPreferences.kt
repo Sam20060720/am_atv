@@ -145,6 +145,17 @@ class PlaybackPreferences(context: Context) : QueuePreferences {
             preferences.edit().putBoolean(KEY_SPECTRUM_PERMISSION_REQUESTED, value).apply()
         }
 
+    /**
+     * Attaching a Visualizer moves the song's audio session through the mixer
+     * on some TV SoCs, which can lower or reprocess the output while Now
+     * Playing is visible. Off means no capture and no permission prompt.
+     */
+    var spectrumEnabled: Boolean
+        get() = preferences.getBoolean(KEY_SPECTRUM_ENABLED, true)
+        set(value) {
+            preferences.edit().putBoolean(KEY_SPECTRUM_ENABLED, value).apply()
+        }
+
     var lyricOffsetMs: Long
         get() = preferences.getLong(KEY_LYRIC_OFFSET_MS, 0L)
         set(value) {
@@ -223,5 +234,6 @@ class PlaybackPreferences(context: Context) : QueuePreferences {
         const val KEY_LYRIC_PRONUNCIATION_LANGUAGE = "pref_lyric_pronunciation_language"
         const val KEY_LOW_PERFORMANCE_MODE = "pref_playback_low_performance_mode"
         const val KEY_SPECTRUM_PERMISSION_REQUESTED = "pref_spectrum_permission_requested"
+        const val KEY_SPECTRUM_ENABLED = "pref_spectrum_enabled"
     }
 }

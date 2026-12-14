@@ -98,4 +98,34 @@ class AudioBandEnvelopeTest {
         assertTrue(envelope.isFlat)
         assertFalse(envelope.reset())
     }
+
+    @Test fun simulatedBandsMoveIndependentlyWhilePlayingWithoutACapture() {
+        val envelope = AudioBandEnvelope()
+        val bass = mutableListOf<Float>()
+        val mid = mutableListOf<Float>()
+        val treble = mutableListOf<Float>()
+        repeat(180) {
+            assertTrue(envelope.advance(AudioSpectrum(), true, 33f, simulated = true))
+            bass += envelope.bass; mid += envelope.mid; treble += envelope.treble
+        }
+        for (band in listOf(bass, mid, treble)) {
+            val settled = band.drop(30)
+            assertTrue(settled.all { it in 0f..1f })
+            // Each bar travels a visible distance instead of resting at 0%.
+            assertTrue(settled.max() - settled.min() > .3f)
+        }
+        // The three bars do not move in lockstep.
+        assertTrue(bass.indices.drop(30).count { kotlin.math.abs(bass[it] - mid[it]) > .1f } > 30)
+        assertTrue(mid.indices.drop(30).count { kotlin.math.abs(mid[it] - treble[it]) > .1f } > 30)
+    }
+
+    @Test fun simulatedBandsStillSettleAndStopWhenPaused() {
+        val envelope = AudioBandEnvelope()
+        repeat(60) { envelope.advance(AudioSpectrum(), true, 33f, simulated = true) }
+        assertFalse(envelope.isFlat)
+        repeat(10) { envelope.advance(AudioSpectrum(), false, 33f, simulated = true) }
+        assertTrue(envelope.isFlat)
+        assertFalse(envelope.advance(AudioSpectrum(), false, 33f, simulated = true))
+    }
 }
+

@@ -386,6 +386,7 @@ fun AmAtvApp() {
     var spectrumPermissionAsked by remember(playbackPrefs) {
         mutableStateOf(playbackPrefs.spectrumPermissionRequested)
     }
+    var spectrumEnabled by remember(playbackPrefs) { mutableStateOf(playbackPrefs.spectrumEnabled) }
     var spectrumPermissionGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
@@ -2076,8 +2077,8 @@ fun AmAtvApp() {
 
     val isNowPlaying = destination == Destination.NowPlaying
     val spectrumRequiresPermission = track.catalogKind != CatalogKind.Station || services.mediaCapabilities.catalogStations
-    LaunchedEffect(isNowPlaying, isPlaying, spectrumPermissionGranted, spectrumRequiresPermission) {
-        if (isNowPlaying && isPlaying && spectrumRequiresPermission && !spectrumPermissionGranted &&
+    LaunchedEffect(isNowPlaying, isPlaying, spectrumEnabled, spectrumPermissionGranted, spectrumRequiresPermission) {
+        if (spectrumEnabled && isNowPlaying && isPlaying && spectrumRequiresPermission && !spectrumPermissionGranted &&
             !spectrumPermissionAsked && !retainedRuntimeSession) {
             spectrumPermissionAsked = true
             playbackPrefs.spectrumPermissionRequested = true
@@ -2100,9 +2101,10 @@ fun AmAtvApp() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    DisposableEffect(lifecycleOwner, isNowPlaying, isPlaying, spectrumPermissionGranted, spectrumRequiresPermission) {
+    DisposableEffect(lifecycleOwner, isNowPlaying, isPlaying, spectrumEnabled, spectrumPermissionGranted, spectrumRequiresPermission) {
         fun updateCapture() {
-            services.setSpectrumActive(isNowPlaying && isPlaying && (spectrumPermissionGranted || !spectrumRequiresPermission) &&
+            services.setSpectrumActive(spectrumEnabled && isNowPlaying && isPlaying &&
+                (spectrumPermissionGranted || !spectrumRequiresPermission) &&
                 lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
         }
         val observer = LifecycleEventObserver { _, _ -> updateCapture() }
@@ -2438,7 +2440,10 @@ fun AmAtvApp() {
                                 onFocusRestored = finishStyleFocusRequest,
                                 onFocusRestoreFailed = finishStyleFocusRequest)
                             ArtworkMotionSettings(artworkMotionEnabled, services.artworkMotionPreferences::setEnabled, navigationFocus)
-                            SpectrumPermissionSettings(spectrumPermissionGranted, ::requestSpectrumPermission, navigationFocus)
+                            SpectrumPermissionSettings(spectrumEnabled, { enabled ->
+                                spectrumEnabled = enabled
+                                playbackPrefs.spectrumEnabled = enabled
+                            }, spectrumPermissionGranted, ::requestSpectrumPermission, navigationFocus)
                             AudioQualitySettings(services.audioQualityPreferences, navigationFocus)
                             LibraryAdditionSettings(services.libraryAdditionPreferences, navigationFocus)
                             PlaylistOrderSettings(services.playlistOrderPreferences, navigationFocus)
@@ -2455,6 +2460,10 @@ fun AmAtvApp() {
                         LocalFocusFrameEnabled provides isNowPlaying,
                         LocalFocusTargetsEnabled provides (isNowPlaying && catalogActionItem == null),
                         LocalFocusFrameVisibility provides nowPlayingAlpha,
+                        // Without a capture the artist's bands play a decorative rhythm
+                        // rather than sitting flat while music is audibly playing.
+                        LocalSimulatedAudioBands provides (!spectrumEnabled ||
+                            spectrumRequiresPermission && !spectrumPermissionGranted),
                     ) {
                     PlayerScreen(
                         track = track.copy(lyrics = currentLyricsLines),

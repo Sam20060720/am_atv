@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="spectrum_permission_title">音樂律動</string>
-    <string name="spectrum_permission_hint">讓播放背景隨音樂律動。</string>
+    <string name="spectrum_permission_hint">讓播放背景隨音樂律動。若電視在播放畫面時音量變小，請關閉此功能。</string>
     <string name="spectrum_permission_allow">授權音訊分析</string>
     <string name="spectrum_permission_manage">管理音訊授權</string>
+    <string name="spectrum_motion_on">音樂律動：開啟</string>
+    <string name="spectrum_motion_off">音樂律動：關閉</string>
 </resources>
