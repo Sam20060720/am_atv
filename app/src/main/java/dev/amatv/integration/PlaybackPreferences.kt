@@ -156,6 +156,13 @@ class PlaybackPreferences(context: Context) : QueuePreferences {
             preferences.edit().putBoolean(KEY_SPECTRUM_ENABLED, value).apply()
         }
 
+    /** Now Playing background: the music-reactive lava, or the drifting silk ribbons. */
+    var playerBackdropStyle: PlayerBackdropStyle
+        get() = PlayerBackdropStyle.fromStoredValue(preferences.getString(KEY_PLAYER_BACKDROP_STYLE, null))
+        set(value) {
+            preferences.edit().putString(KEY_PLAYER_BACKDROP_STYLE, value.storedValue).apply()
+        }
+
     var lyricOffsetMs: Long
         get() = preferences.getLong(KEY_LYRIC_OFFSET_MS, 0L)
         set(value) {
@@ -235,5 +242,16 @@ class PlaybackPreferences(context: Context) : QueuePreferences {
         const val KEY_LOW_PERFORMANCE_MODE = "pref_playback_low_performance_mode"
         const val KEY_SPECTRUM_PERMISSION_REQUESTED = "pref_spectrum_permission_requested"
         const val KEY_SPECTRUM_ENABLED = "pref_spectrum_enabled"
+        const val KEY_PLAYER_BACKDROP_STYLE = "pref_player_backdrop_style"
+    }
+}
+
+enum class PlayerBackdropStyle(val storedValue: String) {
+    Lava("lava"),
+    Ribbon("ribbon");
+
+    companion object {
+        fun fromStoredValue(value: String?): PlayerBackdropStyle =
+            entries.firstOrNull { it.storedValue == value } ?: Lava
     }
 }

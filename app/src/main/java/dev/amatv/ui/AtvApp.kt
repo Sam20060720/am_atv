@@ -387,6 +387,7 @@ fun AmAtvApp() {
         mutableStateOf(playbackPrefs.spectrumPermissionRequested)
     }
     var spectrumEnabled by remember(playbackPrefs) { mutableStateOf(playbackPrefs.spectrumEnabled) }
+    var playerBackdropStyle by remember(playbackPrefs) { mutableStateOf(playbackPrefs.playerBackdropStyle) }
     var spectrumPermissionGranted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
     }
@@ -2444,6 +2445,10 @@ fun AmAtvApp() {
                                 spectrumEnabled = enabled
                                 playbackPrefs.spectrumEnabled = enabled
                             }, spectrumPermissionGranted, ::requestSpectrumPermission, navigationFocus)
+                            PlayerBackdropSettings(playerBackdropStyle, { style ->
+                                playerBackdropStyle = style
+                                playbackPrefs.playerBackdropStyle = style
+                            }, navigationFocus)
                             AudioQualitySettings(services.audioQualityPreferences, navigationFocus)
                             LibraryAdditionSettings(services.libraryAdditionPreferences, navigationFocus)
                             PlaylistOrderSettings(services.playlistOrderPreferences, navigationFocus)
@@ -2464,6 +2469,7 @@ fun AmAtvApp() {
                         // rather than sitting flat while music is audibly playing.
                         LocalSimulatedAudioBands provides (!spectrumEnabled ||
                             spectrumRequiresPermission && !spectrumPermissionGranted),
+                        LocalPlayerBackdropStyle provides playerBackdropStyle,
                     ) {
                     PlayerScreen(
                         track = track.copy(lyrics = currentLyricsLines),

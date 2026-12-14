@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -15,8 +16,11 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.amatv.integration.AudioSpectrum
+import dev.amatv.integration.PlayerBackdropStyle
 import dev.amatv.BuildConfig
 import dev.amatv.model.Track
+
+internal val LocalPlayerBackdropStyle = compositionLocalOf { PlayerBackdropStyle.Lava }
 
 /** Retain motion across visits; native GPU output exists only while the player is visible. */
 @Composable
@@ -49,6 +53,12 @@ fun PlayerBackdrop(
     }
     val running = visible && animate && started && windowFocused &&
         systemAnimationsEnabled(context)
+    if (LocalPlayerBackdropStyle.current == PlayerBackdropStyle.Ribbon) {
+        // Ribbons do not follow the audio, so this style never reads the spectrum.
+        // Memory-constrained devices get the same ribbons as one cached still.
+        RibbonPlayerBackdrop(palette, running, visible, staticOnly = useCpu, modifier = modifier)
+        return
+    }
     // Parent alpha=0 does not detach an AndroidView. Drop only its output after
     // the player's exit fade; either controller retains motion/palette on its
     // single worker while output buffers and native surfaces leave the window.
