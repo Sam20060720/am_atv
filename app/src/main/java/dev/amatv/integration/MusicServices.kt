@@ -716,6 +716,9 @@ class MusicServices(context: Context) : RecommendationProvider {
         currentEngine() == PlaybackEngine.Hls && !hlsPlayer.isAtmosPlayback -> songSpectrum.sample()
         else -> AudioSpectrum()
     }
+    /** Atmos bitstreams cannot be analysed; the UI shows a decorative rhythm instead. */
+    val isAtmosPlayback: Boolean get() = currentEngine() == PlaybackEngine.Hls && hlsPlayer.isAtmosPlayback
+
     fun spectrumCaptureState(): SpectrumCaptureState = when {
         !spectrumActive -> SpectrumCaptureState.Disabled
         currentEngine() == PlaybackEngine.StationWeb -> stationPlayer.spectrumCaptureState()

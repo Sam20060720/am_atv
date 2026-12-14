@@ -6,4 +6,5 @@
     <string name="spectrum_permission_manage">Manage audio access</string>
     <string name="spectrum_motion_on">Music motion: On</string>
     <string name="spectrum_motion_off">Music motion: Off</string>
+    <string name="spectrum_atmos_unavailable">Not available during Dolby Atmos playback; the player shows a simulated rhythm instead.</string>
 </resources>

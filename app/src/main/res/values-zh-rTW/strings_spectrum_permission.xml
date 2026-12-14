@@ -6,4 +6,5 @@
     <string name="spectrum_permission_manage">管理音訊授權</string>
     <string name="spectrum_motion_on">音樂律動：開啟</string>
     <string name="spectrum_motion_off">音樂律動：關閉</string>
+    <string name="spectrum_atmos_unavailable">播放 Dolby Atmos 時無法使用音樂律動，會改以模擬律動顯示。</string>
 </resources>

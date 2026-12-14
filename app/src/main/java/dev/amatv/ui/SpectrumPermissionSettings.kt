@@ -29,6 +29,7 @@ internal fun SpectrumPermissionSettings(
     Spacer(Modifier.height(18.dp))
     Text(stringResource(R.string.spectrum_permission_title), color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
     Text(stringResource(R.string.spectrum_permission_hint), color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
+    Text(stringResource(R.string.spectrum_atmos_unavailable), color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
     Spacer(Modifier.height(8.dp))
     val label = stringResource(if (enabled) R.string.spectrum_motion_on else R.string.spectrum_motion_off)
     SettingsPill(label, Modifier.automationId("settings-spectrum-enabled")

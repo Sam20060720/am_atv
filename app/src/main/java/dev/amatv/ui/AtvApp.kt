@@ -191,6 +191,8 @@ fun AmAtvApp() {
     var catalogQueueActionEntryId by remember { mutableStateOf<Long?>(null) }
     val catalogModalInput = remember { CatalogModalInputGate() }
     var exitConfirmationVisible by remember { mutableStateOf(false) }
+    /** Atmos output has no analysable spectrum, so the artist's bands fall back to a simulated rhythm. */
+    var atmosPlaying by remember { mutableStateOf(false) }
     var catalogDetailIntent by remember { mutableStateOf<CatalogDetailIntent?>(null) }
     var catalogDeletedResource by remember { mutableStateOf<CatalogResourceRef?>(null) }
     var catalogModalExitToken by remember { mutableIntStateOf(0) }
@@ -1381,6 +1383,7 @@ fun AmAtvApp() {
     fun publishSystemSnapshot(snapshot: PlaybackSnapshot) {
         // Runtime owns system publication and retry masking across UI replacement.
         systemPlaybackSnapshot.value = snapshot
+        atmosPlaying = services.isAtmosPlayback
     }
 
     fun applyPlaybackSnapshot(snapshot: PlaybackSnapshot) {
@@ -2474,7 +2477,7 @@ fun AmAtvApp() {
                         LocalFocusFrameVisibility provides nowPlayingAlpha,
                         // Without a capture the artist's bands play a decorative rhythm
                         // rather than sitting flat while music is audibly playing.
-                        LocalSimulatedAudioBands provides (!spectrumEnabled ||
+                        LocalSimulatedAudioBands provides (!spectrumEnabled || atmosPlaying ||
                             spectrumRequiresPermission && !spectrumPermissionGranted),
                         LocalPlayerBackdropStyle provides playerBackdropStyle,
                     ) {
