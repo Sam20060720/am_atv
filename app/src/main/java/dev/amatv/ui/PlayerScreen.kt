@@ -605,13 +605,16 @@ fun PlayerScreen(
 
     CompositionLocalProvider(
         LocalFocusTargetsEnabled provides (LocalFocusTargetsEnabled.current && !showLyricsSettings),
-        LocalLyricTap provides { index -> tapLyric[0]?.invoke(index) },
+        // A retained player sits above the browse screens: it must not take their touches.
+        LocalLyricTap provides if (isActiveScreen) { index -> tapLyric[0]?.invoke(index) } else null,
     ) {
     Box(
         modifier
             .automationId(if (isActiveScreen) "player-screen" else "player-retained")
             // Controls, queue rows and lyric lines handle their own taps first.
-            .pointerInput(Unit) { detectTapGestures(onTap = { toggleControlsByTouch() }) }
+            .then(if (isActiveScreen) Modifier.pointerInput(Unit) {
+                detectTapGestures(onTap = { toggleControlsByTouch() })
+            } else Modifier)
             .drawWithContent {
                 if (showLyricsSettings && !classic && Build.VERSION.SDK_INT >= 31 && !lowPerformanceMode) {
                     lyricsMenuBackdrop.record { this@drawWithContent.drawContent() }
