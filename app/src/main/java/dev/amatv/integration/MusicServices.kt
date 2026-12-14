@@ -66,6 +66,13 @@ enum class MusicConnectionState {
     SignedIn,
 }
 
+/**
+ * The SDK rail may only preload the leading songs: it cannot play a music video, and must not
+ * jump over one. The runtime prepares the video itself through preparePlayback when it is reached.
+ */
+internal fun nativeSdkUpcoming(entries: List<NativeQueueEntry>): List<NativeQueueEntry> =
+    entries.takeWhile { it.track.catalogKind == CatalogKind.Song }
+
 interface RecommendationProvider {
     suspend fun createAmStation(songId: String): Pair<String?, List<Track>>
     suspend fun amStationNextTracks(stationId: String): List<Track>
@@ -103,9 +110,10 @@ class MusicServices(context: Context) : RecommendationProvider {
     }
     private val stationPlayer = MusicKitStationPlayer(playbackHostContext)
     private val hlsPlayer = AppleHlsPlayer(appContext)
+    private val videoEngine = AppleMusicVideoEngine(appContext)
     private val playbackScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var audioFallbackJob: Job? = null
-    private enum class PlaybackEngine { Native, StationWeb, Hls }
+    private enum class PlaybackEngine { Native, StationWeb, Hls, Video }
     private class EngineRequest(var engine: PlaybackEngine, val generation: Long,
         val cursor: AudioFallbackCursor, var upcoming: List<NativeQueueEntry>) {
         var localGeneration = 0L
@@ -178,19 +186,26 @@ class MusicServices(context: Context) : RecommendationProvider {
     val presentationCapabilities get() = CatalogPresentationCapabilities(mediaCapabilities,
         videoRendererInstalled = musicVideoPlaybackAvailable,
         stationWebPlaybackAvailable = stationPlayer.available)
-    private val musicVideoPlaybackAvailable by lazy { MusicVideoSession.deviceSupported() }
+    private val musicVideoPlaybackAvailable by lazy { AppleMusicVideoEngine.deviceSupported() }
     private val musicVideos = AppleMusicVideoResolver()
 
-    /** Resolves one music video for the app-owned video player; it never joins the audio queue. */
-    @androidx.annotation.OptIn(markerClass = [androidx.media3.common.util.UnstableApi::class])
-    suspend fun openMusicVideo(video: Track): Result<MusicVideoSession> = withContext(Dispatchers.IO) {
-        val userToken = tokenStore.readUserToken()
-            ?: return@withContext Result.failure(MusicVideoUnavailable(MusicVideoFailure.Authorization))
-        val developerToken = developerTokens.token()
-        when (val resolved = musicVideos.resolve(video, developerToken, userToken)) {
-            is MusicVideoResolution.Ready -> Result.success(MusicVideoSession(resolved.asset, developerToken, userToken))
-            MusicVideoResolution.Unavailable -> Result.failure(MusicVideoUnavailable(MusicVideoFailure.Unavailable))
-            MusicVideoResolution.Failed -> Result.failure(MusicVideoUnavailable(MusicVideoFailure.Network))
+    // ---- Music video engine contract (UI side relies on exactly these two members) ----
+    /**
+     * Surface the current music video renders into; null detaches it (audio continues).
+     * Safe to call from the main thread at any time, before or after a video is prepared.
+     */
+    fun setMusicVideoSurface(surface: android.view.Surface?) = videoEngine.setSurface(surface)
+
+    /** Display aspect ratio (width / height) of the current music video; null when no video is current. */
+    val musicVideoAspect: kotlinx.coroutines.flow.StateFlow<Float?> get() = videoEngine.aspect
+
+    /** Music videos are ordinary queue occurrences on the app-owned video engine; the SDK never sees them. */
+    private suspend fun resolveMusicVideo(track: Track, developerToken: String, userToken: String): AppleMusicVideoAsset {
+        if (!musicVideoPlaybackAvailable) throw musicVideoPreparationFailure(MusicVideoFailure.Unsupported)
+        return when (val resolved = musicVideos.resolve(track, developerToken, userToken)) {
+            is MusicVideoResolution.Ready -> resolved.asset
+            MusicVideoResolution.Unavailable -> throw musicVideoPreparationFailure(MusicVideoFailure.Unavailable)
+            MusicVideoResolution.Failed -> throw musicVideoPreparationFailure(MusicVideoFailure.Network)
         }
     }
 
@@ -220,7 +235,7 @@ class MusicServices(context: Context) : RecommendationProvider {
 
     private fun nativeUpcoming(entries: List<NativeQueueEntry>): List<NativeQueueEntry> =
         if (audioQualityPreferences.selection.value.let { it.atmosEnabled || it.quality == AudioQuality.Efficient })
-            emptyList() else entries
+            emptyList() else nativeSdkUpcoming(entries)
 
     /** Opaque per-authorization cache boundary; tokens never reach cache keys or logs. */
     fun authorizationCacheScope(): String = appleAuthorizationCacheScope(tokenStore.readUserToken())
@@ -556,6 +571,8 @@ class MusicServices(context: Context) : RecommendationProvider {
         track: Track,
         localization: LyricsLocalizationRequest = LyricsLocalizationRequest.Disabled,
     ): List<LyricLine> {
+        // Apple's lyrics service is song-only; a music video simply has none.
+        if (track.catalogKind == CatalogKind.MusicVideo) return emptyList()
         val playable = resolvePlayableTrack(track)
         return appleLyrics.lyricsFor(checkNotNull(playable.catalogId), localization)
     }
@@ -589,13 +606,14 @@ class MusicServices(context: Context) : RecommendationProvider {
                 ensureActive()
                 if (tokenStore.readUserToken() != userToken) throw CancellationException("Apple account changed")
                 val engine = when {
+                    track.catalogKind == CatalogKind.MusicVideo -> PlaybackEngine.Video
                     track.catalogKind == CatalogKind.Station && !mediaCapabilities.catalogStations -> PlaybackEngine.StationWeb
                     asset != null -> PlaybackEngine.Hls
                     else -> PlaybackEngine.Native
                 }
                 val request = EngineRequest(engine, playbackEpoch.incrementAndGet(),
                     AudioFallbackCursor(positionMs, playWhenReady), upcoming)
-                request.nativeFallback = { position, play, next ->
+                if (engine != PlaybackEngine.Video) request.nativeFallback = { position, play, next ->
                     bridge.preparePlayback(track, developerToken, userToken, position, play, currentAppEntryId, nativeUpcoming(next))
                 }
                 synchronized(engineLock) { activeEngineRequest = request; serviceSnapshot = null }
@@ -603,8 +621,21 @@ class MusicServices(context: Context) : RecommendationProvider {
                 try {
                     // Stop a prior encoded stream before starting another renderer. This also
                     // prevents a stale audio-focus callback from pausing its replacement.
-                    withContext(Dispatchers.Main.immediate) { hlsPlayer.release() }
-                    val local = if (engine == PlaybackEngine.StationWeb) {
+                    withContext(Dispatchers.Main.immediate) {
+                        hlsPlayer.release()
+                        videoEngine.release()
+                    }
+                    val local = if (engine == PlaybackEngine.Video) {
+                        // There is no SDK fallback: the SDK cannot play music videos at all.
+                        // A failure reaches the runtime's ordinary skip/retry/message path.
+                        stationPlayer.release()
+                        bridge.release()
+                        val video = resolveMusicVideo(track, developerToken, userToken)
+                        ensureActive()
+                        if (tokenStore.readUserToken() != userToken) throw CancellationException("Apple account changed")
+                        videoEngine.preparePlayback(track, video, developerToken, userToken,
+                            positionMs, playWhenReady, currentAppEntryId)
+                    } else if (engine == PlaybackEngine.StationWeb) {
                         bridge.pause()
                         bridge.release()
                         // Cached after browsing; a cold request uses the reserved
@@ -656,6 +687,9 @@ class MusicServices(context: Context) : RecommendationProvider {
                     if (owned && request.engine == PlaybackEngine.Hls) {
                         withContext(NonCancellable + Dispatchers.Main.immediate) { hlsPlayer.release() }
                     }
+                    if (owned && request.engine == PlaybackEngine.Video) {
+                        withContext(NonCancellable + Dispatchers.Main.immediate) { videoEngine.release() }
+                    }
                     refreshSpectrumRoute()
                     throw failure
                 }
@@ -687,6 +721,8 @@ class MusicServices(context: Context) : RecommendationProvider {
         currentEngine() == PlaybackEngine.StationWeb -> stationPlayer.spectrumCaptureState()
         currentEngine() == PlaybackEngine.Native -> songSpectrum.captureState()
         currentEngine() == PlaybackEngine.Hls -> if (hlsPlayer.isAtmosPlayback) SpectrumCaptureState.Unavailable else songSpectrum.captureState()
+        // Never visualize a stale song session while a video owns the output.
+        currentEngine() == PlaybackEngine.Video -> SpectrumCaptureState.Unavailable
         else -> SpectrumCaptureState.WaitingForSession
     }
     fun setSpectrumActive(enabled: Boolean) {
@@ -716,6 +752,7 @@ class MusicServices(context: Context) : RecommendationProvider {
         when (currentEngine()) {
             PlaybackEngine.StationWeb -> stationPlayer.play()
             PlaybackEngine.Hls -> hlsPlayer.play()
+            PlaybackEngine.Video -> videoEngine.play()
             PlaybackEngine.Native -> bridge.play()
             null -> Unit
         }
@@ -733,6 +770,7 @@ class MusicServices(context: Context) : RecommendationProvider {
         when (currentEngine()) {
             PlaybackEngine.StationWeb -> stationPlayer.pause()
             PlaybackEngine.Hls -> hlsPlayer.pause()
+            PlaybackEngine.Video -> videoEngine.pause()
             PlaybackEngine.Native -> bridge.pause()
             null -> Unit
         }
@@ -742,6 +780,7 @@ class MusicServices(context: Context) : RecommendationProvider {
         when (currentEngine()) {
             PlaybackEngine.StationWeb -> stationPlayer.seekTo(positionMs)
             PlaybackEngine.Hls -> hlsPlayer.seekTo(positionMs)
+            PlaybackEngine.Video -> videoEngine.seekTo(positionMs)
             PlaybackEngine.Native -> bridge.seekTo(positionMs)
             null -> Unit
         }
@@ -801,6 +840,9 @@ class MusicServices(context: Context) : RecommendationProvider {
         })
         hlsPlayer.setPlaybackListener(if (!subscribed) null else { snapshot ->
             forwardPlaybackSnapshot(PlaybackEngine.Hls, snapshot)
+        })
+        videoEngine.setPlaybackListener(if (!subscribed) null else { snapshot ->
+            forwardPlaybackSnapshot(PlaybackEngine.Video, snapshot)
         })
     }
     private fun forwardPlaybackSnapshot(engine: PlaybackEngine, snapshot: PlaybackSnapshot) {
@@ -882,6 +924,7 @@ class MusicServices(context: Context) : RecommendationProvider {
         stationPlayer.release()
         bridge.release()
         hlsPlayer.release()
+        videoEngine.release()
     }
     fun setRuntimeSystemPlaybackCallbacks(callbacks: PlaybackMediaSession.Callbacks?) {
         mediaSession.setCallbacks(callbacks)

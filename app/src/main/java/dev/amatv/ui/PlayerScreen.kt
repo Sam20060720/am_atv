@@ -3,6 +3,9 @@ package dev.amatv.ui
 import android.os.SystemClock
 import android.os.Build
 import android.view.KeyEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
@@ -24,6 +27,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -71,6 +75,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.runtime.DontMemoize
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -248,8 +253,16 @@ fun PlayerScreen(
     feedbackInput: PlaybackFeedbackInput? = null,
     /** Leaves Now Playing, as Back does once the controls are hidden. Shown to touch users only. */
     onClose: (() -> Unit)? = null,
+    /** Display aspect (width / height) of the playing music video; null until known. */
+    videoAspect: Float? = null,
+    /** Whether a music video may render now; false keeps it as audio only, e.g. while another screen shows. */
+    videoSurfaceEnabled: Boolean = isVisibleOnScreen,
+    /** Receives the surface a music video renders into, and null when it goes away. */
+    onVideoSurface: (Surface?) -> Unit = {},
 ) {
     val classic = LocalInterfaceStyle.current == InterfaceStyle.Classic
+    // A music video replaces the artwork, lyrics and backdrop; the transport stays the same.
+    val isVideo = track.catalogKind == CatalogKind.MusicVideo
     val touchMode = LastInput.touch
     val seekEnabled = canSeek && track.durationMs > 0L
     val queueForwardStep = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
@@ -266,7 +279,7 @@ fun PlayerScreen(
         playWhenReady -> R.string.player_state_preparing
         else -> R.string.player_state_paused
     })
-    val supportsLyrics = track.lyrics.isNotEmpty() || track.hasLyricsAvailable
+    val supportsLyrics = !isVideo && (track.lyrics.isNotEmpty() || track.hasLyricsAvailable)
     var userToggledLyrics by remember(queueSessionId) { mutableStateOf(false) }
     var showLyrics by remember(queueSessionId) { mutableStateOf(supportsLyrics && track.lyrics.isNotEmpty()) }
     var showQueue by remember(queueSessionId) { mutableStateOf(false) }
@@ -466,7 +479,12 @@ fun PlayerScreen(
             delay(5_000L)
             controlsVisible = false
             isScrubbing = false
-            if (showQueue) {
+            if (showQueue && isVideo) {
+                // Hidden controls leave a video unobstructed; the queue goes with them.
+                showQueue = false
+                navigationZone = PlayerNavigationZone.Controls
+                focusedControl = PlayerControl.Queue
+            } else if (showQueue) {
                 // Keep the playback carousel, hide its virtual selection/chrome.
                 focusQueueIndex(currentQueueIndex)
                 navigationZone = PlayerNavigationZone.Controls
@@ -1007,15 +1025,30 @@ fun PlayerScreen(
     ) {
         PlayerBackdrop(
             track = track,
-            visible = isVisibleOnScreen,
-            animate = isVisibleOnScreen && (isPlaying || playWhenReady) && !lowPerformanceMode,
+            visible = isVisibleOnScreen && !isVideo,
+            animate = isVisibleOnScreen && !isVideo && (isPlaying || playWhenReady) && !lowPerformanceMode,
             audioSpectrum = audioSpectrum,
             modifier = Modifier.fillMaxSize(),
         )
+        if (isVideo) {
+            MusicVideoLayer(
+                aspect = videoAspect,
+                attached = videoSurfaceEnabled,
+                onSurface = onVideoSurface,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // The queue carousel reads over a dimmed picture, as Apple TV's does.
+            val queueScrim by animateFloatAsState(
+                if (presentation == PlayerPresentation.Queue) 0.72f else 0f,
+                tween(280, easing = MotionTokens.KaraokeLineEasing), label = "video-queue-scrim",
+            )
+            if (queueScrim > 0f) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = queueScrim)))
+        }
         PlayerStage(
             track = displayedTrack,
             presentation = presentation,
             supportsLyrics = supportsLyrics,
+            showArtwork = !isVideo,
             isVisibleOnScreen = isVisibleOnScreen,
             // Native playback briefly reports !isPlaying while the next item is
             // preparing. Keep the artwork's play scale stable for that expected
@@ -1043,6 +1076,7 @@ fun PlayerScreen(
             onQueueItemClick = { activateQueueItem(it) },
             onQueueItemLongClick = if (queueEntryIds.size == displayQueue.size) ({ activateQueueItem(it, longClick = true) }) else null,
             lowPerformanceMode = lowPerformanceMode,
+            showCurrentBands = !isVideo,
             modifier = Modifier.fillMaxSize(),
         )
         val feedback = rememberPlaybackFeedback(
@@ -1086,13 +1120,38 @@ fun PlayerScreen(
                 Column(
                     Modifier.automationId("player-controls").fillMaxWidth()
                         .background(Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.52f)),
+                            // Over a video the transport needs a deeper, taller scrim to stay legible.
+                            if (isVideo) listOf(Color.Transparent, Color.Black.copy(alpha = 0.5f), Color.Black.copy(alpha = 0.82f))
+                            else listOf(Color.Transparent, Color.Black.copy(alpha = 0.52f)),
                         ))
                         .padding(start = if (classic) 88.dp else 40.dp,
                             end = if (classic) 84.dp else 40.dp,
                             bottom = if (classic) 26.dp else 25.dp,
-                            top = if (classic) 36.dp else 30.dp),
+                            top = if (isVideo) 72.dp else if (classic) 36.dp else 30.dp),
                 ) {
+                    // A video has no artwork column, so its identity sits above the progress bar.
+                    if (isVideo) {
+                        TrackTitle(
+                            track = track,
+                            fontSize = if (classic) 24.sp else 20.sp,
+                            lineHeight = if (classic) 30.sp else 26.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.95f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(0.7f),
+                        )
+                        Text(
+                            text = track.artist,
+                            fontSize = if (classic) 18.sp else 15.sp,
+                            lineHeight = if (classic) 24.sp else 20.sp,
+                            color = Color.White.copy(alpha = 0.64f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(0.7f),
+                        )
+                        Spacer(Modifier.height(if (classic) 14.dp else 12.dp))
+                    }
                     Box(Modifier.fillMaxWidth().pointerInput(seekEnabled, track.durationMs) {
                         if (!seekEnabled) return@pointerInput
                         val duration = track.durationMs
@@ -1272,6 +1331,7 @@ private fun PlayerStage(
     track: Track,
     presentation: PlayerPresentation,
     supportsLyrics: Boolean,
+    showArtwork: Boolean = true,
     isVisibleOnScreen: Boolean,
     isPlaying: Boolean,
     audioIsPlaying: Boolean,
@@ -1296,6 +1356,7 @@ private fun PlayerStage(
     onQueueItemClick: (Int) -> Unit,
     onQueueItemLongClick: ((Int) -> Unit)?,
     lowPerformanceMode: Boolean = false,
+    showCurrentBands: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
@@ -1431,7 +1492,7 @@ private fun PlayerStage(
         }
 
         // Persistent Album Artwork + Track Identity column (smoothly glides between Center and Left column)
-        if (artworkStageVisible) {
+        if (showArtwork && artworkStageVisible) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.CenterStart,
@@ -1503,6 +1564,7 @@ private fun PlayerStage(
                     isPlaying = audioIsPlaying,
                     audioSpectrum = audioSpectrum,
                     bandsEnabled = isVisibleOnScreen && presentation == PlayerPresentation.Queue,
+                    showCurrentBands = showCurrentBands,
                 )
                 }
             }
@@ -3728,6 +3790,37 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawKaraokeFlexboxM
     }
 }
 
+/**
+ * The playing music video, letterboxed to its aspect on black. The surface exists
+ * only while [attached]; without it the video's sound simply carries on.
+ */
+@Composable
+private fun MusicVideoLayer(
+    aspect: Float?,
+    attached: Boolean,
+    onSurface: (Surface?) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val currentOnSurface by rememberUpdatedState(onSurface)
+    Box(modifier.background(Color.Black).automationId("player-video"), contentAlignment = Alignment.Center) {
+        if (!attached) return@Box
+        AndroidView(
+            factory = { context ->
+                SurfaceView(context).apply {
+                    keepScreenOn = true
+                    isFocusable = false
+                    holder.addCallback(object : SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: SurfaceHolder) = currentOnSurface(holder.surface)
+                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+                        override fun surfaceDestroyed(holder: SurfaceHolder) = currentOnSurface(null)
+                    })
+                }
+            },
+            modifier = Modifier.aspectRatio((aspect ?: 16f / 9f).coerceIn(0.2f, 5f)),
+        )
+    }
+}
+
 /** Touch-only way out of Now Playing; a remote uses Back. */
 @Composable
 private fun TouchCloseButton(onClick: () -> Unit) {
@@ -3764,6 +3857,7 @@ private fun QueuePanel(
     isPlaying: Boolean,
     audioSpectrum: () -> AudioSpectrum,
     bandsEnabled: Boolean,
+    showCurrentBands: Boolean = true,
 ) {
     val classic = LocalInterfaceStyle.current == InterfaceStyle.Classic
     val focusEnabled = LocalFocusTargetsEnabled.current
@@ -3888,7 +3982,7 @@ private fun QueuePanel(
                                 color = Color.White.copy(
                                     alpha = if (focused || isCurrent) 0.68f else 0.46f,
                                 ),
-                                showBands = isCurrent,
+                                showBands = isCurrent && showCurrentBands,
                                 isPlaying = isPlaying,
                                 audioSpectrum = audioSpectrum,
                                 bandsEnabled = bandsEnabled,

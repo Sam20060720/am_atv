@@ -2,6 +2,7 @@ package dev.amatv.integration
 
 import dev.amatv.model.CatalogKind
 import dev.amatv.model.Destination
+import dev.amatv.model.Track
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -32,5 +33,28 @@ class MusicVideoVariantTest {
         assertFalse(capabilities.supports(Destination.Videos))
         assertFalse(CatalogPresentationCapabilities(NativeMediaCapabilities()).canOpenResourceType("music-videos"))
         assertEquals(CatalogKind.MusicVideo, CatalogKind.valueOf("MusicVideo"))
+    }
+
+    @Test
+    fun videoFailuresSkipItemSpecificProblemsAndRetryTransport() {
+        assertEquals(MusicVideoFailure.Network, MusicVideoFailure.of(2001))
+        assertEquals(MusicVideoFailure.Authorization, MusicVideoFailure.of(6004))
+        assertEquals(MusicVideoFailure.Unsupported, MusicVideoFailure.of(4003))
+        assertEquals(MusicVideoFailure.Unsupported, MusicVideoFailure.of(3001))
+        assertEquals(MusicVideoFailure.Unexpected, MusicVideoFailure.of(1000))
+        assertEquals(PlaybackFailureKind.Network, MusicVideoFailure.Network.playbackKind)
+        // A rejected video licence must not send a signed-in account to sign in again.
+        assertEquals(PlaybackFailureKind.TrackUnavailable, MusicVideoFailure.Authorization.playbackKind)
+        assertEquals(PlaybackFailureKind.TrackUnavailable, MusicVideoFailure.Unsupported.playbackKind)
+        assertEquals(PlaybackFailureKind.TrackUnavailable, MusicVideoFailure.Unavailable.playbackKind)
+    }
+
+    @Test
+    fun sdkRailStopsAtTheFirstMusicVideo() {
+        fun entry(id: Long, kind: CatalogKind) = NativeQueueEntry(id, Track("$id", "t$id", "a", "b", 1L,
+            emptyList(), emptyList(), catalogId = "$id", catalogKind = kind))
+        val song = entry(2, CatalogKind.Song)
+        assertEquals(listOf(song), nativeSdkUpcoming(listOf(song, entry(3, CatalogKind.MusicVideo), entry(4, CatalogKind.Song))))
+        assertTrue(nativeSdkUpcoming(listOf(entry(3, CatalogKind.MusicVideo), song)).isEmpty())
     }
 }

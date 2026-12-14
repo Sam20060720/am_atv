@@ -36,4 +36,12 @@ class NativeQueueLookaheadTest {
         assertEquals(listOf(2L), nativeQueueLookahead(state).map { it.entryId })
         assertTrue(nativeQueueLookahead(state.copy(upNext = emptyList())).isEmpty())
     }
+    @Test fun musicVideosAreNeverPreloadedIntoTheSdkRail() {
+        val video = entry(3, "300").let { it.copy(track = it.track.copy(catalogKind = CatalogKind.MusicVideo)) }
+        // Song -> video: the SDK ends the song; the runtime then prepares the video itself.
+        assertEquals(listOf(2L), nativeQueueLookahead(QueueState(current = entry(1, "100"),
+            upNext = listOf(entry(2, "200"), video, entry(4, "400")))).map { it.entryId })
+        // Video -> song: the video engine owns the current item, so no SDK rail exists.
+        assertTrue(nativeQueueLookahead(QueueState(current = video, upNext = listOf(entry(4, "400")))).isEmpty())
+    }
 }

@@ -5,7 +5,4 @@
     <string name="music_video_authorization">Apple Music 未授權播放這支影片，請確認訂閱仍有效。</string>
     <string name="music_video_unsupported">這台電視無法播放這支受保護的影片。</string>
     <string name="music_video_failed">音樂影片播放意外中斷。</string>
-    <string name="music_video_back_hint">按返回鍵關閉</string>
-    <string name="music_video_play">播放</string>
-    <string name="music_video_pause">暫停</string>
 </resources>

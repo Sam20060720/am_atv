@@ -191,8 +191,6 @@ fun AmAtvApp() {
     var catalogQueueActionEntryId by remember { mutableStateOf<Long?>(null) }
     val catalogModalInput = remember { CatalogModalInputGate() }
     var exitConfirmationVisible by remember { mutableStateOf(false) }
-    /** A music video plays in its own window, outside the song queue and Now Playing. */
-    var musicVideo by remember { mutableStateOf<Track?>(null) }
     var catalogDetailIntent by remember { mutableStateOf<CatalogDetailIntent?>(null) }
     var catalogDeletedResource by remember { mutableStateOf<CatalogResourceRef?>(null) }
     var catalogModalExitToken by remember { mutableIntStateOf(0) }
@@ -211,6 +209,7 @@ fun AmAtvApp() {
     var pendingAuthAttempt by remember { mutableStateOf<PendingAuthenticationActions.Attempt?>(null) }
     var authenticatedAction by remember { mutableStateOf<PendingAuthenticationAction?>(null) }
     val cacheSettings by services.contentCache.settings.collectAsState()
+    val musicVideoAspect by services.musicVideoAspect.collectAsState()
     val playbackPrefs = runtime.preferences
     val startupCheckpoint = remember(playbackPrefs) {
         playbackPrefs.restoreCheckpointSession()?.copy(wasPlaying = false)
@@ -1176,12 +1175,6 @@ fun AmAtvApp() {
             return
         }
         pendingAuthentication.clear()
-        if (nextTrack.catalogKind == CatalogKind.MusicVideo) {
-            // The song stays paused where it was; Back from the video returns here.
-            if (isPlaying) pausePlayback()
-            musicVideo = nextTrack
-            return
-        }
         supersedeStartupQueueWithNewContext()
         ++selectionGeneration
         if (destination != Destination.NowPlaying) previousDestination = destination
@@ -1193,9 +1186,7 @@ fun AmAtvApp() {
             canSkipPrevious = false
             listOf(nextTrack)
         } else if (contextQueue.isNotEmpty()) {
-            // Videos open in their own player; the song queue skips over them.
-            contextQueue.filter { it.catalogKind != CatalogKind.MusicVideo }.ifEmpty { listOf(nextTrack) }
-                .map(::withCachedLyrics)
+            contextQueue.map(::withCachedLyrics)
         } else if (MockCatalog.isDemoTrack(nextTrack)) {
             MockCatalog.tracks
         } else {
@@ -1220,16 +1211,8 @@ fun AmAtvApp() {
         val collection = request.collection
         val shuffle = request.shuffle
         if (request.tracks.isEmpty() || request.startIndex !in request.tracks.indices) return
-        val chosen = request.tracks[request.startIndex]
-        if (!shuffle && chosen.catalogKind == CatalogKind.MusicVideo) {
-            playTrack(chosen)
-            return
-        }
-        // A playlist can mix videos into its songs; only the songs join the audio queue.
-        val tracks = request.tracks.filter { it.catalogKind != CatalogKind.MusicVideo }
-        val index = if (shuffle) request.startIndex.coerceAtMost(tracks.lastIndex)
-            else tracks.indexOf(chosen)
-        if (tracks.isEmpty() || index !in tracks.indices) return
+        val tracks = request.tracks
+        val index = request.startIndex
         if (connectionState != MusicConnectionState.SignedIn) {
             pendingAuthentication.remember(PendingAuthenticationAction.PlayCollection(request, destination))
             serviceMessage = AppText.text(R.string.app_apple_sign_in_required)
@@ -1582,7 +1565,12 @@ fun AmAtvApp() {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) saveCurrentSession(true)
+            if (event == Lifecycle.Event.ON_STOP) {
+                // A video is watched, not listened to: leaving the app pauses it rather
+                // than carrying on as background audio. Returning does not resume it.
+                if (track.catalogKind == CatalogKind.MusicVideo && (isPlaying || wantsPlayback)) pausePlayback()
+                saveCurrentSession(true)
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
@@ -2596,6 +2584,10 @@ fun AmAtvApp() {
                         onCycleRepeat = { if (track.catalogKind != CatalogKind.Station) dispatchQueueAction(StartupQueueAction.CycleRepeat) },
                         onToggleShuffle = { if (track.catalogKind != CatalogKind.Station) dispatchQueueAction(StartupQueueAction.ToggleShuffle) },
                         onToggleAutoplay = { dispatchQueueAction(StartupQueueAction.ToggleInfinite) },
+                        videoAspect = musicVideoAspect,
+                        // Only an open Now Playing shows the picture; elsewhere a video plays on as sound.
+                        videoSurfaceEnabled = isNowPlaying,
+                        onVideoSurface = services::setMusicVideoSurface,
                         modifier = Modifier
                             .fillMaxSize()
                             // A hidden, retained player stays composed above the browse
@@ -2701,9 +2693,8 @@ fun AmAtvApp() {
                                 })
                         },
                         onQueue = if (queueState.current != null && item.catalogKind in setOf(
-                                CatalogKind.Song, CatalogKind.Album, CatalogKind.Playlist)) { playNext ->
-                            val entries = (if (item.openAction == CatalogOpenAction.Collection) services.collectionPlaybackTracks(item) else listOf(item))
-                                .filter { it.catalogKind != CatalogKind.MusicVideo }
+                                CatalogKind.Song, CatalogKind.MusicVideo, CatalogKind.Album, CatalogKind.Playlist)) { playNext ->
+                            val entries = if (item.openAction == CatalogOpenAction.Collection) services.collectionPlaybackTracks(item) else listOf(item)
                             kotlinx.coroutines.currentCoroutineContext().ensureActive()
                             check(queueController.state.value.sessionId == enqueueSession)
                             check(if (playNext) queueController.enqueueNext(entries) else queueController.enqueueLast(entries))
@@ -2721,9 +2712,6 @@ fun AmAtvApp() {
                     onRetry = { closePhoneSignIn(); startPhoneSignIn() },
                     onDismiss = { pendingAuthentication.clear(); pendingAuthAttempt = null; closePhoneSignIn() },
                 )
-                musicVideo?.let { video ->
-                    MusicVideoScreen(video, services::openMusicVideo, onClose = { musicVideo = null })
-                }
                 if (exitConfirmationVisible) AppExitDialog(
                     backgroundPlayback = wantsPlayback || isPlaying,
                     inputGate = catalogModalInput,

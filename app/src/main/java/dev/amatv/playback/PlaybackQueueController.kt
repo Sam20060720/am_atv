@@ -172,6 +172,8 @@ class PlaybackQueueController(
     companion object {
         const val RECOMMENDATION_LOOKBACK = 200
         const val MAX_FAILURE_RECORDS = 200
+        /** Songs and music videos are ordinary queue occurrences; containers and stations are not. */
+        val QUEUEABLE_ITEM_KINDS = setOf(CatalogKind.Song, CatalogKind.MusicVideo)
         const val REFILL_THRESHOLD = 8
         const val AUTOPLAY_RESERVE = 16
         const val MAX_REFILL_PAGES = 3
@@ -276,11 +278,11 @@ class PlaybackQueueController(
     fun enqueueLast(tracks: List<Track>): Boolean = enqueue(tracks, playNext = false)
 
     private fun enqueue(tracks: List<Track>, playNext: Boolean): Boolean {
-        if (_state.value.current == null || tracks.isEmpty() || tracks.any { it.catalogKind != CatalogKind.Song }) return false
+        if (_state.value.current == null || tracks.isEmpty() || tracks.any { it.catalogKind !in QUEUEABLE_ITEM_KINDS }) return false
         // An explicit duplicate is another occurrence, never a recommendation
         // candidate to deduplicate. Allocation and insertion do not move the player.
         val entries = tracks.map { QueueEntry(nextEntryId++, it, EntryOrigin.Context) }
-        failedSongs.entries.removeAll { failed -> tracks.any { SongIdentity.isSameSong(failed.value, it) } }
+        failedSongs.entries.removeAll { failed -> tracks.any { sameFailureIdentity(failed.value, it) } }
         _state.update { curr ->
             val original = curr.unshuffledUpNext ?: curr.upNext
             val contextIndex = if (playNext) curr.contextEntries.indexOfFirst { it.entryId == curr.current?.sourceEntryId } else -1
@@ -480,7 +482,7 @@ class PlaybackQueueController(
         resetFailureStreak()
         _state.update { it.copy(awaitingNext = false) }
         // An explicit tap may retry this entry, but does not discard the radio rail.
-        failedSongs.entries.removeAll { SongIdentity.isSameSong(it.value, entry.track) }
+        failedSongs.entries.removeAll { sameFailureIdentity(it.value, entry.track) }
         when {
             upNextIndex >= 0 -> {
                 val skipped = curr.upNext.take(upNextIndex).map(::historyMetadata)
@@ -865,7 +867,14 @@ class PlaybackQueueController(
         if (seedChanged) triggerRefillIfNeeded()
     }
 
-    private fun isFailed(track: Track): Boolean = failedSongs.values.any { SongIdentity.isSameSong(it, track) }
+    private fun isFailed(track: Track): Boolean = failedSongs.values.any { sameFailureIdentity(it, track) }
+
+    /** A music video and its song share title and artist: one failing must never remove the other. */
+    private fun sameFailureIdentity(a: Track, b: Track): Boolean =
+        (a.catalogKind == CatalogKind.MusicVideo) == (b.catalogKind == CatalogKind.MusicVideo) && SongIdentity.isSameSong(a, b)
+
+    private fun failureKey(track: Track): String =
+        (if (track.catalogKind == CatalogKind.MusicVideo) "video|" else "") + SongIdentity.key(track)
 
     private fun resetFailureStreak() {
         if (_state.value.consecutiveFailures != 0 || _state.value.failureLimitReached) {
@@ -890,7 +899,7 @@ class PlaybackQueueController(
         if (current.entryId != expectedEntryId || _state.value.failureLimitReached) return null
         // Duplicate terminal callbacks for the same failed attempt must not consume the circuit twice.
         if (isFailed(current.track)) return null
-        failedSongs[SongIdentity.key(current.track)] = current.track
+        failedSongs[failureKey(current.track)] = current.track
         while (failedSongs.size > MAX_FAILURE_RECORDS) failedSongs.remove(failedSongs.keys.first())
         val failures = _state.value.consecutiveFailures + 1
         val limit = failures >= MAX_CONSECUTIVE_FAILURES

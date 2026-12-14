@@ -36,7 +36,25 @@ class QueueEditingAndContinuationTest {
     private val controller = PlaybackQueueController(scope, recommendations, preferences,
         { played += it.id }, Dispatchers.Unconfined)
     private fun song(id: String) = queueTestSong(id, durationMs = 120_000L)
+    private fun video(id: String, title: String = id) = queueTestSong(id, title = title)
+        .copy(catalogKind = dev.amatv.model.CatalogKind.MusicVideo)
     @After fun close() = scope.cancel()
+
+    @Test fun musicVideosQueueAndAdvanceLikeSongs() {
+        controller.playContext(listOf(song("one"), video("v1"), song("two")), 0)
+        assertTrue(controller.enqueueNext(listOf(video("v2"))))
+        assertFalse(controller.enqueueLast(listOf(song("album").copy(catalogKind = dev.amatv.model.CatalogKind.Album))))
+        assertEquals(listOf("v2", "v1", "two"), controller.state.value.upNext.map { it.track.id })
+        assertEquals("v2", controller.advanceNext()?.track?.id)
+        assertEquals("v1", controller.advanceNext()?.track?.id)
+        assertEquals("two", controller.advanceNext()?.track?.id)
+    }
+
+    @Test fun anUnavailableMusicVideoDoesNotRemoveItsSong() {
+        controller.playContext(listOf(video("v1", title = "Same"), queueTestSong("s1", title = "Same")), 0)
+        val failed = checkNotNull(controller.state.value.current).entryId
+        assertEquals("s1", controller.skipFailedCurrent(failed)?.track?.id)
+    }
 
     @Test fun selectingACurrentLyricCancelsPendingAdvanceButKeepsTheFutureCollectionTail() {
         controller.playContext(listOf(song("current")), 0, pendingTail = true)
