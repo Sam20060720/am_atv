@@ -270,7 +270,7 @@ private fun CatalogActionSheetContent(
     val nameFocus = remember { FocusRequester() }
     val descriptionFocus = remember { FocusRequester() }
     val createFocus = remember { FocusRequester() }
-    fun canActivateMenu() = menuLaidOut && menuWindowFocused && menuHasFocus && motion.entranceComplete &&
+    fun canActivateMenu() = menuLaidOut && menuWindowFocused && (menuHasFocus || LastInput.touch) && motion.entranceComplete &&
         !busy && !motion.closing && !motion.transitioning && !managementVisible && !shareVisible
     val authorized = signedIn && !authNeeded
     // Editing the folder itself and creating its children are different rights.

@@ -161,7 +161,9 @@ internal fun LyricsDisplaySettingsDialog(
                 navigationIds.associateWith { FocusRequester() }
             }
             val scroll = if (picker == null) mainScroll else pickerScroll
-            val ready = active && focusedRow != null && pendingFocus == null
+            // Focus guards remote activation during handoffs; a touch names its row directly,
+            // and a window opened by touch may hold no focused row at all.
+            val ready = active && (LastInput.touch || focusedRow != null && pendingFocus == null)
             val latestReady by rememberUpdatedState(ready)
             LaunchedEffect(picker, pendingFocus, focusedRow, active) {
                 if (!active) return@LaunchedEffect
