@@ -17,4 +17,5 @@
     <string name="library_tools_filtered_count">符合筛选：%1$d 项</string>
     <string name="library_tools_no_matches">没有符合筛选的内容。</string>
     <string name="library_tools_search_all">搜索整个资料库</string>
+    <string name="library_tools_date_added">添加日期</string>
 </resources>

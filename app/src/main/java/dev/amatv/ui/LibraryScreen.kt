@@ -312,6 +312,7 @@ internal fun LibraryScreen(
             key(selected) {
                 LibraryToolsBar(tools, toolsState, active, toolsFocus, sectionFocus.getValue(selected), menuFocus,
                 artistSortAvailable = selected == LibrarySection.Songs || selected == LibrarySection.Albums,
+                originalIsDateAdded = selected == LibrarySection.Songs,
                 onEnterContent = {
                     if (lettersExpanded && toolsState.sort != LibrarySortOrder.Original && toolsState.letters.isNotEmpty())
                         runCatching { firstLetterFocus.requestFocus() }
@@ -679,6 +680,7 @@ private fun LibraryToolsBar(
     tools: LibraryBrowseTools, state: LibraryBrowseToolsState, active: Boolean,
     firstFocus: FocusRequester, categoryFocus: FocusRequester, menuFocus: FocusRequester?,
     artistSortAvailable: Boolean,
+    originalIsDateAdded: Boolean,
     onEnterContent: () -> Unit, onShowLetters: () -> Unit, onOriginal: () -> Unit,
     onCancelNavigation: () -> Unit, onLibrarySearch: () -> Unit,
     onManagePlaylists: (() -> Unit)?,
@@ -753,7 +755,8 @@ private fun LibraryToolsBar(
             }
         },
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        LibraryToolButton(stringResource(R.string.library_tools_original), {
+        LibraryToolButton(stringResource(if (originalIsDateAdded) R.string.library_tools_date_added
+            else R.string.library_tools_original), {
             onCancelNavigation(); finishEditing(false); onOriginal(); tools.request(LibrarySortOrder.Original)
         }, toolModifier().focusRequester(firstFocus).automationId("library-sort-original")
             .focusProperties { left = categoryFocus }, chosen = state.sort == LibrarySortOrder.Original)

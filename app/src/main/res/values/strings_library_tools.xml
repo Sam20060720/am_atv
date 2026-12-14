@@ -17,4 +17,5 @@
     <string name="library_tools_filtered_count">%1$d matches</string>
     <string name="library_tools_no_matches">No items match this filter.</string>
     <string name="library_tools_search_all">Search Entire Library</string>
+    <string name="library_tools_date_added">Date Added</string>
 </resources>

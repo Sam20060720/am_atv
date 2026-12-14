@@ -19,23 +19,30 @@ internal data class CollectionRequest(
     val needsUserToken: Boolean,
     val pageSize: Int? = 100,
     val includeCatalog: Boolean = needsUserToken,
+    /** Server-side order; every page, range and single occurrence must share it. */
+    val sort: String? = null,
 ) {
+    init { require(sort == null || sort.matches(Regex("-?[A-Za-z]{1,32}"))) }
+
+    private val sortQuery: String get() = sort?.let { "&sort=$it" }.orEmpty()
+
     val firstPage: String
         get() = buildList {
             pageSize?.let { add("limit=$it") }
             if (includeCatalog) add("include=catalog")
+            sort?.let { add("sort=$it") }
         }.joinToString("&").let { query -> endpoint + if (query.isNotEmpty()) "?$query" else "" }
 
     fun nextPage(href: String): String = nextPage(href, retainPageSize = false)
 
     fun singleOccurrence(rawIndex: Int): String {
         require(rawIndex >= 0)
-        return "$endpoint?offset=$rawIndex&limit=1" + if (includeCatalog) "&include=catalog" else ""
+        return "$endpoint?offset=$rawIndex&limit=1" + (if (includeCatalog) "&include=catalog" else "") + sortQuery
     }
 
     fun range(offset: Int, limit: Int): String {
         require(offset >= 0 && limit > 0 && (pageSize == null || limit <= pageSize))
-        return "$endpoint?offset=$offset&limit=$limit" + if (includeCatalog) "&include=catalog" else ""
+        return "$endpoint?offset=$offset&limit=$limit" + (if (includeCatalog) "&include=catalog" else "") + sortQuery
     }
 
     fun nextPage(href: String, retainPageSize: Boolean): String {
@@ -51,6 +58,7 @@ internal data class CollectionRequest(
             // omitted limit is supported by Apple's pagination contract.
             if (retainPageSize && pageSize != null && "limit" !in names) add("limit=$pageSize")
             if (includeCatalog && "include" !in names) add("include=catalog")
+            if (sort != null && "sort" !in names) add("sort=$sort")
         }
         return listOf(query, additions.joinToString("&")).filter { it.isNotEmpty() }
             .joinToString("&").let { endpoint + if (it.isNotEmpty()) "?$it" else "" }

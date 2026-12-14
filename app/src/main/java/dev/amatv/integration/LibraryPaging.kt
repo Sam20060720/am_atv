@@ -37,6 +37,10 @@ enum class LibraryCollection(
             // returned next cursor instead of inventing list query parameters.
             pageSize = if (this == RecentlyAdded) null else 100,
             includeCatalog = this != RecentlyAdded,
+            // Verified against a live library: Apple accepts sort=-dateAdded
+            // here (unknown sort keys are HTTP 400), keeps it in `next`, and
+            // orders songs as recently-added does. Name/Artist stay client-side.
+            sort = if (this == Songs) "-dateAdded" else null,
         )
 }
 

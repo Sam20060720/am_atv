@@ -196,10 +196,20 @@ class LibraryPagingTest {
             JSONObject("""{"data":[${(1..100).joinToString(",") { song(it) }}],
               "next":"/v1/me/library/songs?offset=100"}""")
         }
-        assertEquals(listOf("/v1/me/library/songs?limit=100&include=catalog"), requested)
+        assertEquals(listOf("/v1/me/library/songs?limit=100&include=catalog&sort=-dateAdded"), requested)
         assertEquals(100, page.items.size)
-        assertEquals("/v1/me/library/songs?offset=100&include=catalog", page.nextPage)
+        assertEquals("/v1/me/library/songs?offset=100&include=catalog&sort=-dateAdded", page.nextPage)
         assertEquals(requested.single(), page.requestedPage)
+    }
+
+    @Test fun librarySongsKeepTheirServerDateAddedOrderAcrossEveryRequestShape() = runBlocking {
+        val request = LibraryCollection.Songs.request
+        // Apple echoes the sort in `next`; it must not be duplicated.
+        assertEquals("/v1/me/library/songs?offset=100&sort=-dateAdded&include=catalog",
+            request.nextPage("/v1/me/library/songs?offset=100&sort=-dateAdded"))
+        assertEquals("/v1/me/library/songs?offset=7&limit=1&include=catalog&sort=-dateAdded", request.singleOccurrence(7))
+        assertEquals("/v1/me/library/songs?offset=0&limit=50&include=catalog&sort=-dateAdded", request.range(0, 50))
+        assertEquals("/v1/me/library/albums?limit=100&include=catalog", LibraryCollection.Albums.request.firstPage)
     }
 
     @Test fun explicitPagesReachPastOldThreeHundredItemCap() = runBlocking {

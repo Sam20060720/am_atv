@@ -17,4 +17,5 @@
     <string name="library_tools_filtered_count">符合篩選：%1$d 項</string>
     <string name="library_tools_no_matches">沒有符合篩選的內容。</string>
     <string name="library_tools_search_all">搜尋整個資料庫</string>
+    <string name="library_tools_date_added">加入日期</string>
 </resources>
