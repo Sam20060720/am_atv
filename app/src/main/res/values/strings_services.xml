@@ -82,4 +82,6 @@
     <string name="services_auth_renderer_stopped">The system web component stopped while loading Apple sign-in (%1$s). Return to the app and try again.</string>
     <string name="services_playback_channel_name">Media Playback</string>
     <string name="services_playback_channel_desc">Background media playback notification</string>
+    <string name="services_station_restricted">This station isn\'t available in your Apple Music account\'s region.</string>
+    <string name="services_station_start_stalled">The station couldn\'t start. This TV may be unable to set up DRM (Widevine) or reach the stream. Check the network and try again.</string>
 </resources>

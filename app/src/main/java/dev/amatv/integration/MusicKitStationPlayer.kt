@@ -49,6 +49,8 @@ internal class MusicKitStationPlayer(private val context: Context) {
     private var timeout: Runnable? = null
     private var lastLoggedSignature: String? = null
     private var observedPlaying = false
+    /** The generation whose stream has actually played; a later Play does not reset it. */
+    private var playedEpoch = -1L
     private val loggedConsoleCategories = mutableSetOf<String>()
     private var lastLoggedPositionMs = -1L
     private val progressWatchdog = StationProgressWatchdog()
@@ -281,7 +283,7 @@ internal class MusicKitStationPlayer(private val context: Context) {
         timeout = Runnable {
             if (epoch == generation.get() && (!ready || (desiredPlaying && !observedPlaying))) {
                 Log.w(TAG, "Station startup timeout generation=$epoch ready=$ready desiredPlaying=$desiredPlaying")
-                fail(epoch, PlaybackFailureKind.Network)
+                if (ready) failStalledStart(epoch) else fail(epoch, PlaybackFailureKind.Network)
             }
         }.also { main.postDelayed(it, PREPARE_TIMEOUT_MS) }
     }
@@ -330,6 +332,10 @@ internal class MusicKitStationPlayer(private val context: Context) {
                                 val name = message.optString("name").takeIf { it.matches(Regex("[A-Za-z_]{1,48}")) }.orEmpty()
                                 val reason = message.optString("sdkReason").takeIf { it.matches(Regex("[A-Z_]{1,48}")) }.orEmpty()
                                 Log.w(TAG, "Station JS rejected generation=$epoch code=${message.optInt("code", 0)} name=$name sdkReason=$reason")
+                                if (message.optString("reason") == "restricted") {
+                                    fail(epoch, PlaybackFailureKind.TrackUnavailable, R.string.services_station_restricted)
+                                    return@post
+                                }
                                 fail(epoch, when (message.optString("reason")) {
                                     "authorization" -> PlaybackFailureKind.Authorization
                                     "network" -> PlaybackFailureKind.Network
@@ -413,12 +419,13 @@ internal class MusicKitStationPlayer(private val context: Context) {
         if (progressWatchdog.observe(epoch, snapshot.isPrepared, desiredPlaying, snapshot.isPlaying,
                 snapshot.isBuffering, snapshot.positionMs, snapshot.capturedAtElapsedRealtimeMs,
                 idle = !snapshot.isEnded && data.optBoolean("idle", false))) {
-            fail(epoch, PlaybackFailureKind.Network)
+            if (playedEpoch != epoch && snapshot.isBuffering) failStalledStart(epoch) else fail(epoch, PlaybackFailureKind.Network)
             return
         }
         latest = snapshot
         if (snapshot.isPlaying && snapshot.isPrepared && data.optBoolean("desired", false)) {
             observedPlaying = true
+            playedEpoch = epoch
             timeout?.let(main::removeCallbacks)
             timeout = null
         }
@@ -451,7 +458,18 @@ internal class MusicKitStationPlayer(private val context: Context) {
             "itemArtworkPresent=${data.optBoolean("itemArtworkPresent")}"
     }
 
-    private fun fail(epoch: Long, kind: PlaybackFailureKind) {
+    /**
+     * The queue resolved but its stream never produced audio. On TVs that
+     * cannot reach Google's Widevine provisioning service, WebView's DRM
+     * session waits forever; reconnecting repeats the same wait. Report it
+     * once, with a reason the listener can act on, instead of buffering.
+     */
+    private fun failStalledStart(epoch: Long) {
+        Log.w(TAG, "Station stream never started generation=$epoch")
+        fail(epoch, PlaybackFailureKind.Unexpected, R.string.services_station_start_stalled)
+    }
+
+    private fun fail(epoch: Long, kind: PlaybackFailureKind, messageRes: Int? = null) {
         if (epoch != generation.get()) return
         Log.w(TAG, "Station failure generation=$epoch kind=$kind")
         desiredPlaying = false
@@ -463,7 +481,7 @@ internal class MusicKitStationPlayer(private val context: Context) {
         // promise rejected. Destroying this page also cancels stale Play work.
         destroyView()
         val source = requested ?: return
-        val message = AppText.text(when (kind) {
+        val message = AppText.text(messageRes ?: when (kind) {
             PlaybackFailureKind.Authorization -> R.string.services_playback_auth_required
             PlaybackFailureKind.Network -> R.string.services_apple_connection_failed
             PlaybackFailureKind.TrackUnavailable -> R.string.services_track_unavailable
@@ -945,7 +963,11 @@ internal class MusicKitStationPlayer(private val context: Context) {
                 var network=code===408 || code===429 || code>=500 && code<=599 || name==='NetworkError' ||
                   name==='NETWORK_ERROR' || error && (error.reason==='NETWORK_ERROR' || error.type==='NETWORK_ERROR') ||
                   name==='MediaError' && code===2 || typeof navigator!=='undefined' && navigator.onLine===false;
-                send({event:'error',reason:code===401 || code===403 ? 'authorization' : code===404 ? 'unavailable' : network ? 'network' : 'playback',
+                // The account's catalog has no rights for this station's content.
+                var restrictedReasons=['CONTENT_RESTRICTED','CONTENT_UNAVAILABLE','CONTENT_UNSUPPORTED'];
+                var restricted=restrictedReasons.indexOf(error && error.reason)>=0 || restrictedReasons.indexOf(name)>=0;
+                send({event:'error',reason:restricted ? 'restricted' : code===401 || code===403 ? 'authorization' :
+                  code===404 ? 'unavailable' : network ? 'network' : 'playback',
                   code:typeof code==='number' && isFinite(code) ? code : 0,name:error && error.name || '',
                   sdkReason:error && error.reason || ''});
               }

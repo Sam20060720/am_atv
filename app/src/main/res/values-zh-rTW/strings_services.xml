@@ -82,4 +82,6 @@
     <string name="services_auth_renderer_stopped">載入 Apple 登入時，系統網頁元件已停止運作（%1$s）。請回到 App 後重試。</string>
     <string name="services_playback_channel_name">媒體播放</string>
     <string name="services_playback_channel_desc">背景媒體播放通知</string>
+    <string name="services_station_restricted">此電台在你的 Apple Music 帳號地區無法播放。</string>
+    <string name="services_station_start_stalled">電台無法開始播放。這台電視可能無法完成 DRM（Widevine）初始化，或無法連線至串流。請檢查網路後重試。</string>
 </resources>
