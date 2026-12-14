@@ -42,6 +42,7 @@ internal class LavaBackdropController {
     fun attach(surface: SurfaceTexture, width: Int, height: Int) = worker.attach(surface, width, height)
     fun resize(surface: SurfaceTexture, width: Int, height: Int) = worker.resize(surface, width, height)
     fun detach(surface: SurfaceTexture) = worker.detach(surface)
+    fun refresh(surface: SurfaceTexture) = worker.refresh(surface)
     fun close() = worker.close()
 }
 
@@ -77,6 +78,16 @@ internal class LavaBackdropView(context: Context, private val renderer: LavaBack
         renderer.resize(surface, w, h)
     }
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        // Returning from the launcher can recreate TextureView's layer, which
+        // resets the SurfaceTexture to the full View size without a size-changed
+        // callback. Re-measure the drawable instead of keeping a stale viewport.
+        val surface = ownedSurface
+        if (visibility == VISIBLE && surface != null && !released) renderer.refresh(surface)
+    }
+
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         if (ownedSurface === surface) {
             ownedSurface = null
@@ -274,6 +285,13 @@ private class LavaRenderWorker {
         }
     } }
 
+    fun refresh(texture: SurfaceTexture) { handler.post {
+        if (closed || surface !== texture) return@post
+        egl?.settleViewport()
+        settlingFrames = maxOf(settlingFrames, 2)
+        requestFrame()
+    } }
+
     fun detach(texture: SurfaceTexture) {
         if (!handler.post {
             if (surface === texture) {
@@ -321,6 +339,7 @@ private class LavaEglSession(private val texture: SurfaceTexture, width: Int, he
     private val window = Surface(texture)
     private var renderer: LavaGlRenderer? = null
     private var viewportSettlingFrames = 0
+    private var framesSinceViewportCheck = 0
 
     init {
         try {
@@ -393,10 +412,16 @@ private class LavaEglSession(private val texture: SurfaceTexture, width: Int, he
         createWindowSurface(width, height)
     }
 
+    /** The consumer may have changed the drawable size behind our back. */
+    fun settleViewport() { viewportSettlingFrames = maxOf(viewportSettlingFrames, 8) }
+
     fun draw(motion: BackdropMotion, colors: FloatArray, measureGpu: Boolean) {
-        if (viewportSettlingFrames > 0) {
+        // A sparse check also catches buffer resets that arrive without any
+        // callback, without querying the driver on every animation frame.
+        if (viewportSettlingFrames > 0 || ++framesSinceViewportCheck >= VIEWPORT_CHECK_INTERVAL) {
             synchronizeViewport()
-            viewportSettlingFrames--
+            framesSinceViewportCheck = 0
+            if (viewportSettlingFrames > 0) viewportSettlingFrames--
         }
         renderer?.draw(motion, colors, measureGpu)
     }
@@ -415,6 +440,8 @@ private class LavaEglSession(private val texture: SurfaceTexture, width: Int, he
         }
         window.release()
     }
+
+    private companion object { const val VIEWPORT_CHECK_INTERVAL = 30 }
 }
 
 /** Four bounded GPU passes: field, horizontal blur, vertical blur, output-resolution dither. */
