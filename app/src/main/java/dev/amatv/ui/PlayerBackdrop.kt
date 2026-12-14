@@ -54,9 +54,10 @@ fun PlayerBackdrop(
     val running = visible && animate && started && windowFocused &&
         systemAnimationsEnabled(context)
     if (LocalPlayerBackdropStyle.current == PlayerBackdropStyle.Ribbon) {
-        // Ribbons do not follow the audio, so this style never reads the spectrum.
-        // Memory-constrained devices get the same ribbons as one cached still.
-        RibbonPlayerBackdrop(palette, running, visible, staticOnly = useCpu, modifier = modifier)
+        // Ribbons swell and lift with the music when a capture exists, and drift calmly
+        // otherwise. Memory-constrained devices get the same ribbons as one cached still.
+        RibbonPlayerBackdrop(palette, running, visible, staticOnly = useCpu, modifier = modifier,
+            audioSpectrum = audioSpectrum)
         return
     }
     // Parent alpha=0 does not detach an AndroidView. Drop only its output after

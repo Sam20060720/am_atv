@@ -1,6 +1,7 @@
 package dev.amatv.ui
 
 import android.content.Context
+import dev.amatv.integration.AudioSpectrum
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.EGLConfig
@@ -66,6 +67,7 @@ internal fun RibbonPlayerBackdrop(
     visible: Boolean,
     staticOnly: Boolean,
     modifier: Modifier = Modifier,
+    audioSpectrum: () -> AudioSpectrum = { AudioSpectrum() },
 ) {
     if (!visible) return
     val target = remember(artwork.contentHashCode()) { RibbonColors.from(artwork) }
@@ -80,7 +82,7 @@ internal fun RibbonPlayerBackdrop(
     val colors = RibbonColors(base, primary, secondary)
     AndroidView(
         factory = { RibbonBackdropView(it) { glFailed = true } },
-        update = { it.update(colors, running) },
+        update = { it.update(colors, running, audioSpectrum) },
         onRelease = RibbonBackdropView::release,
         modifier = modifier.background(target.base),
     )
@@ -187,7 +189,10 @@ internal class RibbonBackdropView(context: Context, onFailure: () -> Unit) :
         surfaceTextureListener = this
     }
 
-    fun update(colors: RibbonColors, running: Boolean) = worker.update(colors, running)
+    fun update(colors: RibbonColors, running: Boolean, spectrum: () -> AudioSpectrum) {
+        worker.spectrum = spectrum
+        worker.update(colors, running)
+    }
 
     private fun bufferSize(width: Int, height: Int): Pair<Int, Int> {
         // Soft bands need little resolution; 480 px wide keeps the fragment cost tiny on 4K.
@@ -237,6 +242,9 @@ private class RibbonRenderWorker(private val onFailure: () -> Unit) {
     private val handler = Handler(thread.looper)
     private val choreographer by lazy { Choreographer.getInstance() }
     @Volatile private var closed = false
+    /** Without a capture (music motion off, Atmos, video) this is silence: the ribbons keep their calm drift. */
+    @Volatile var spectrum: () -> AudioSpectrum = { SILENCE }
+    private val motion = BackdropMotion()
     private var failed = false
     private var surface: SurfaceTexture? = null
     private var width = 1
@@ -260,7 +268,14 @@ private class RibbonRenderWorker(private val onFailure: () -> Unit) {
             }
             nextRenderNanos = if (nextRenderNanos == 0L) timestamp + FRAME_INTERVAL else
                 maxOf(nextRenderNanos + FRAME_INTERVAL, timestamp + FRAME_INTERVAL / 2)
-            if (previousFrame != 0L) elapsedNanos = (elapsedNanos + timestamp - previousFrame) % PHASE_CYCLE_NANOS
+            if (previousFrame != 0L) {
+                val interval = timestamp - previousFrame
+                motion.advance(interval, runCatching { spectrum() }.getOrDefault(SILENCE))
+                // Mid energy quickens the flow. It scales the clock's increment, not the
+                // clock, so the ribbons never jump when the music changes.
+                val advance = (interval.coerceIn(0L, 64_000_000L) * (1f + FLOW_BOOST * motion.mid)).toLong()
+                elapsedNanos = (elapsedNanos + advance) % PHASE_CYCLE_NANOS
+            }
             previousFrame = timestamp
         }
         val unsettled = draw()
@@ -273,7 +288,7 @@ private class RibbonRenderWorker(private val onFailure: () -> Unit) {
         val session = egl ?: return false
         val parameters = colors ?: return false
         return try {
-            session.draw(parameters, elapsedNanos / 1_000_000_000f)
+            session.draw(parameters, elapsedNanos / 1_000_000_000f, motion)
         } catch (error: Throwable) {
             fail("Ribbon background frame failed", error)
             false
@@ -376,6 +391,8 @@ private class RibbonRenderWorker(private val onFailure: () -> Unit) {
     private companion object {
         const val TAG = "AMATV-Ribbon"
         const val FRAME_INTERVAL = 1_000_000_000L / 30
+        const val FLOW_BOOST = .45f
+        val SILENCE = AudioSpectrum()
         const val VSYNC_TOLERANCE = 250_000L
         const val MAX_RESIZE_RETRIES = 8
         // 7560 s is a common multiple of the four ribbon periods (30, 27, 24, 21 s).
@@ -432,7 +449,7 @@ private class RibbonEglSession(private val texture: SurfaceTexture, width: Int, 
         bufferHeight = height
     }
 
-    fun draw(colors: RibbonColors, seconds: Float): Boolean {
+    fun draw(colors: RibbonColors, seconds: Float, motion: BackdropMotion): Boolean {
         // TextureView resets the default buffer size to the full View size whenever it
         // recreates its layer, without a callback. Reassert ours before the next buffer
         // is dequeued, draw with the drawable's real size, and report a late change.
@@ -440,7 +457,7 @@ private class RibbonEglSession(private val texture: SurfaceTexture, width: Int, 
         querySurface()
         val drawnWidth = surfaceSize[0]
         val drawnHeight = surfaceSize[1]
-        renderer.draw(drawnWidth, drawnHeight, colors, seconds)
+        renderer.draw(drawnWidth, drawnHeight, colors, seconds, motion)
         check(EGL14.eglSwapBuffers(display, surface)) { "EGL swap failed: ${EGL14.eglGetError()}" }
         querySurface()
         val moved = surfaceSize[0] != drawnWidth || surfaceSize[1] != drawnHeight ||
@@ -476,6 +493,8 @@ private class RibbonGlRenderer {
         }
     private val program = linkProgram()
     private val time = GLES20.glGetUniformLocation(program, "seconds")
+    private val energy = GLES20.glGetUniformLocation(program, "energy")
+    private val impact = GLES20.glGetUniformLocation(program, "impact")
     private val base = GLES20.glGetUniformLocation(program, "base")
     private val primary = GLES20.glGetUniformLocation(program, "primary")
     private val secondary = GLES20.glGetUniformLocation(program, "secondary")
@@ -485,11 +504,13 @@ private class RibbonGlRenderer {
         GLES20.glEnableVertexAttribArray(0)
     }
 
-    fun draw(width: Int, height: Int, colors: RibbonColors, seconds: Float) {
+    fun draw(width: Int, height: Int, colors: RibbonColors, seconds: Float, motion: BackdropMotion) {
         GLES20.glUseProgram(program)
         GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, vertices)
         GLES20.glViewport(0, 0, width, height)
         GLES20.glUniform1f(time, seconds)
+        GLES20.glUniform3f(energy, motion.bass, motion.mid, motion.treble)
+        GLES20.glUniform1f(impact, motion.bassImpact)
         GLES20.glUniform3f(base, colors.base.red, colors.base.green, colors.base.blue)
         GLES20.glUniform3f(primary, colors.primary.red, colors.primary.green, colors.primary.blue)
         GLES20.glUniform3f(secondary, colors.secondary.red, colors.secondary.green, colors.secondary.blue)
@@ -531,15 +552,24 @@ private class RibbonGlRenderer {
             varying vec2 uv;
             uniform float seconds;
             uniform vec3 base, primary, secondary;
+            // Smoothed bass, mid, treble and the bass rise above its recent floor (a kick).
+            // All zero without a capture, which leaves the original ambient motion untouched.
+            uniform vec3 energy;
+            uniform float impact;
 
             vec4 ribbon(vec2 p, float height, float phase, float slope, float width,
                         float feather, float opacity, float period, float colorMix) {
                 float t = 6.2831853 * seconds / (period * $PERIOD_SCALE);
                 feather *= $FEATHER_SCALE;
+                // Bass pressure swells the swing a little; a kick swells it more and lifts the
+                // band, each ribbon by its own amount so they do not move as one sheet.
+                float swell = 1. + .22 * energy.x + .55 * impact;
                 float wave = height + slope * (p.x - .5)
-                    + .098 * sin(5.4 * p.x + phase + t)
+                    + swell * (.098 * sin(5.4 * p.x + phase + t)
                     + .031 * sin(10. * p.x - phase - t)
-                    + .024 * sin(t + phase);
+                    + .024 * sin(t + phase))
+                    - .028 * impact * (.65 + .35 * sin(phase * 1.7));
+                width *= 1. + .08 * energy.x + .24 * impact;
                 float d = (p.y - wave) / width;
                 float body = 1. - smoothstep(1. - feather, 1. + .40 * feather, abs(d));
                 float crest = 1. - smoothstep(0., .31 + .44 * feather, abs(d + .28));
@@ -547,7 +577,9 @@ private class RibbonGlRenderer {
                     * mix(.46, 1., smoothstep(.10, .45, abs(p.x - .5)));
                 float alpha = body * light * opacity * $BAND_STRENGTH;
                 vec3 color = mix(primary, secondary, colorMix) * (.76 + .24 * light);
-                color = mix(color, vec3(.84, .87, .98), crest * $CREST_STRENGTH * (.14 + .22 * light));
+                // Treble catches the crest light; a kick flashes it briefly.
+                float sheen = 1. + .9 * energy.z + .7 * impact;
+                color = mix(color, vec3(.84, .87, .98), min(1., crest * $CREST_STRENGTH * (.14 + .22 * light) * sheen));
                 return vec4(color * alpha, alpha);
             }
 
