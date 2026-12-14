@@ -8,6 +8,7 @@ import dev.amatv.model.CatalogResourceProfile
 import dev.amatv.model.CatalogResourceRef
 import dev.amatv.model.CatalogResourceSection
 import dev.amatv.model.Track
+import android.util.Log
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
@@ -30,8 +31,7 @@ internal class PublicMusicBrowseClient(
     suspend fun radioShelves(capabilities: CatalogPresentationCapabilities): List<ContentShelf> = shelves(capabilities, PublicMusicPage.Radio)
 
     suspend fun profile(ref: CatalogResourceRef, capabilities: CatalogPresentationCapabilities): CatalogResourceProfile {
-        val region = region()
-        val page = collection(ref, region, capabilities)
+        val page = collection(ref, region(), capabilities)
         val sections = page.shelves.map { shelf ->
             val next = if (ref.type == "public-rooms") page.nextPage else shelf.seeAll?.url
             CatalogResourceSection("public:${shelf.id}", resourceTypes = shelf.items.mapNotNull { it.resourceType }.toSet()
@@ -49,18 +49,21 @@ internal class PublicMusicBrowseClient(
         capabilities: CatalogPresentationCapabilities): CatalogResourcePage {
         require(ref.type in setOf("public-rooms", "public-curators") && section.id.startsWith("public:"))
         if (nextPage == null) return checkNotNull(section.initialPage)
-        val region = region()
+        // Links were validated against the storefront that served their page,
+        // which can differ from the account's when Apple redirects by network.
         val roomId = if (ref.type == "public-rooms") ref.id else {
             val link = checkNotNull(section.initialPage?.nextPage)
             URI(link).path.substringAfterLast('/').also { id ->
-                require(PublicMusicBrowsePage.canonicalPageUrl(link, region, PublicMusicPage.Room, id))
+                require(PublicMusicBrowsePage.canonicalPageUrl(link, linkRegion(link, 1), PublicMusicPage.Room, id))
             }
         }
         if (nextPage.startsWith("https://")) {
+            val region = linkRegion(nextPage, 1)
             require(PublicMusicBrowsePage.canonicalPageUrl(nextPage, region, PublicMusicPage.Room, roomId))
             val page = collection(CatalogResourceRef(roomId, "public-rooms"), region, capabilities)
             return CatalogResourcePage(page.shelves.flatMap { it.items }, page.nextPage, nextPage)
         }
+        val region = linkRegion(nextPage, 3)
         PublicMusicBrowsePage.roomCursor(nextPage, region, roomId)
         val root = checkNotNull(editorialRequest)(nextPage)
         return withContext(Dispatchers.Default) {
@@ -68,7 +71,12 @@ internal class PublicMusicBrowseClient(
         }
     }
 
-    private suspend fun region(): String = storefront().lowercase(Locale.ROOT).also { require(it.matches(Regex("[a-z]{2}"))) }
+    private suspend fun region(): String = storefront().lowercase(Locale.ROOT).also { require(it.matches(STOREFRONT)) }
+
+    /** The storefront segment of a page URL (index 1) or editorial cursor (index 3). */
+    private fun linkRegion(link: String, segment: Int): String =
+        URI(link).path.orEmpty().split('/').getOrNull(segment)?.takeIf { it.matches(STOREFRONT) }
+            ?: throw IllegalArgumentException("Invalid public link storefront")
 
     private suspend fun collection(ref: CatalogResourceRef, region: String,
         capabilities: CatalogPresentationCapabilities): PublicMusicCollection {
@@ -78,9 +86,9 @@ internal class PublicMusicBrowseClient(
             "public-curators" -> "curator"
             else -> error("Unsupported public resource")
         }
-        val html = html(region, "/$region/$path/${ref.id}")
+        val page = html(region, "/$region/$path/${ref.id}")
         return withContext(Dispatchers.Default) {
-            PublicMusicBrowsePage.collection(html, region, capabilities, ref.type, ref.id)
+            PublicMusicBrowsePage.collection(page.body, page.storefront, capabilities, ref.type, ref.id)
         }
     }
 
@@ -97,20 +105,27 @@ internal class PublicMusicBrowseClient(
 
     private suspend fun load(capabilities: CatalogPresentationCapabilities, page: PublicMusicPage): List<ContentShelf> {
         val region = region()
-        val html = html(region, "/$region/${page.path}")
+        val served = html(region, "/$region/${page.path}")
         return withContext(Dispatchers.Default) {
             when (page) {
-                PublicMusicPage.New -> PublicMusicBrowsePage.parse(html, region, capabilities)
-                PublicMusicPage.Radio -> PublicMusicBrowsePage.parseRadio(html, region, capabilities)
+                PublicMusicPage.New -> PublicMusicBrowsePage.parse(served.body, served.storefront, capabilities)
+                PublicMusicPage.Radio -> PublicMusicBrowsePage.parseRadio(served.body, served.storefront, capabilities)
                 else -> error("A public resource requires its exact identity")
             }
         }
     }
 
-    private suspend fun html(region: String, path: String): String {
+    private suspend fun html(region: String, path: String): PublicMusicHtml {
         require(path.startsWith("/$region/"))
-        return fetchPublicMusicHtml("https://music.apple.com$path", language(), MAX_HTML_BYTES, maxRequests = 3)
+        return fetchPublicMusicPage("https://music.apple.com$path", language(), MAX_HTML_BYTES, maxRequests = 3,
+            followRegionalRedirect = true).also { page ->
+            if (page.storefront != region) Log.i(TAG, "Public page served by storefront ${page.storefront} for $region")
+        }
     }
 
-    private companion object { const val MAX_HTML_BYTES = 4 * 1024 * 1024 }
+    private companion object {
+        const val TAG = "AMATV-Browse"
+        const val MAX_HTML_BYTES = 4 * 1024 * 1024
+        val STOREFRONT = Regex("[a-z]{2}")
+    }
 }
