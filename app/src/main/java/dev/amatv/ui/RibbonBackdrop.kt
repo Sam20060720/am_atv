@@ -209,8 +209,19 @@ internal class RibbonBackdropView(context: Context, onFailure: () -> Unit) :
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
-        // Some TV compositors recreate the layer on return from HOME; repaint a paused frame.
-        if (visibility == VISIBLE) worker.redraw()
+        // TextureView recreates its layer on return from HOME and silently resets the
+        // buffer to the full View size; repaint now and again once that draw is done.
+        if (visibility == VISIBLE) {
+            worker.redraw()
+            val observer = viewTreeObserver
+            observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (observer.isAlive) observer.removeOnPreDrawListener(this)
+                    post { worker.redraw() }
+                    return true
+                }
+            })
+        }
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -237,6 +248,7 @@ private class RibbonRenderWorker(private val onFailure: () -> Unit) {
     private var previousFrame = 0L
     private var nextRenderNanos = 0L
     private var elapsedNanos = 0L
+    private var resizeRetries = 0
 
     private val frame = Choreographer.FrameCallback { timestamp ->
         scheduled = false
@@ -251,17 +263,20 @@ private class RibbonRenderWorker(private val onFailure: () -> Unit) {
             if (previousFrame != 0L) elapsedNanos = (elapsedNanos + timestamp - previousFrame) % PHASE_CYCLE_NANOS
             previousFrame = timestamp
         }
-        draw()
-        if (running) requestFrame()
+        val unsettled = draw()
+        if (!unsettled) resizeRetries = 0
+        if (running || unsettled && resizeRetries++ < MAX_RESIZE_RETRIES) requestFrame()
     }
 
-    private fun draw() {
-        val session = egl ?: return
-        val parameters = colors ?: return
-        try {
+    /** Returns true when the drawable changed size under the frame, so another is needed. */
+    private fun draw(): Boolean {
+        val session = egl ?: return false
+        val parameters = colors ?: return false
+        return try {
             session.draw(parameters, elapsedNanos / 1_000_000_000f)
         } catch (error: Throwable) {
             fail("Ribbon background frame failed", error)
+            false
         }
     }
 
@@ -362,6 +377,7 @@ private class RibbonRenderWorker(private val onFailure: () -> Unit) {
         const val TAG = "AMATV-Ribbon"
         const val FRAME_INTERVAL = 1_000_000_000L / 30
         const val VSYNC_TOLERANCE = 250_000L
+        const val MAX_RESIZE_RETRIES = 8
         // 7560 s is a common multiple of the four ribbon periods (30, 27, 24, 21 s).
         const val PHASE_CYCLE_NANOS = 7_560_000_000_000L
     }
@@ -416,12 +432,26 @@ private class RibbonEglSession(private val texture: SurfaceTexture, width: Int, 
         bufferHeight = height
     }
 
-    fun draw(colors: RibbonColors, seconds: Float) {
-        // Query every frame: a compositor may hand back a buffer of another size.
+    fun draw(colors: RibbonColors, seconds: Float): Boolean {
+        // TextureView resets the default buffer size to the full View size whenever it
+        // recreates its layer, without a callback. Reassert ours before the next buffer
+        // is dequeued, draw with the drawable's real size, and report a late change.
+        texture.setDefaultBufferSize(bufferWidth, bufferHeight)
+        querySurface()
+        val drawnWidth = surfaceSize[0]
+        val drawnHeight = surfaceSize[1]
+        renderer.draw(drawnWidth, drawnHeight, colors, seconds)
+        check(EGL14.eglSwapBuffers(display, surface)) { "EGL swap failed: ${EGL14.eglGetError()}" }
+        querySurface()
+        val moved = surfaceSize[0] != drawnWidth || surfaceSize[1] != drawnHeight ||
+            surfaceSize[0] != bufferWidth || surfaceSize[1] != bufferHeight
+        if (moved) Log.i("AMATV-Ribbon", "Drawable ${drawnWidth}x$drawnHeight -> ${surfaceSize[0]}x${surfaceSize[1]}; requested ${bufferWidth}x$bufferHeight")
+        return moved
+    }
+
+    private fun querySurface() {
         check(EGL14.eglQuerySurface(display, surface, EGL14.EGL_WIDTH, surfaceSize, 0))
         check(EGL14.eglQuerySurface(display, surface, EGL14.EGL_HEIGHT, surfaceSize, 1))
-        renderer.draw(surfaceSize[0], surfaceSize[1], colors, seconds)
-        check(EGL14.eglSwapBuffers(display, surface)) { "EGL swap failed: ${EGL14.eglGetError()}" }
     }
 
     private fun destroyWindowSurface() {

@@ -85,7 +85,23 @@ internal class LavaBackdropView(context: Context, private val renderer: LavaBack
         // resets the SurfaceTexture to the full View size without a size-changed
         // callback. Re-measure the drawable instead of keeping a stale viewport.
         val surface = ownedSurface
-        if (visibility == VISIBLE && surface != null && !released) renderer.refresh(surface)
+        if (visibility == VISIBLE && surface != null && !released) {
+            renderer.refresh(surface)
+            refreshAfterNextDraw()
+        }
+    }
+
+    private fun refreshAfterNextDraw() {
+        // TextureView recreates its layer during the draw itself, resetting the
+        // buffer size then; check again once that draw has completed.
+        val observer = viewTreeObserver
+        observer.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (observer.isAlive) observer.removeOnPreDrawListener(this)
+                post { ownedSurface?.let { if (!released) renderer.refresh(it) } }
+                return true
+            }
+        })
     }
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -123,6 +139,7 @@ private class LavaRenderWorker {
     private var scheduled = false
     private var previousFrame = 0L
     private var settlingFrames = 0
+    private var resizeRetries = 0
     private val motion = BackdropMotion()
     private val palette = LavaPaletteTransition(LavaPalette.from(intArrayOf(0xFF33333B.toInt())))
     private var activeFrames = 0
@@ -159,7 +176,8 @@ private class LavaRenderWorker {
                 session.draw(motion, palette.sample(timestamp), measureFrame)
                 val duration = if (measureFrame) System.nanoTime() - start else 0L
                 val swapStart = if (measureFrame) System.nanoTime() else 0L
-                session.swap()
+                if (!session.swap()) resizeRetries = 0
+                else if (resizeRetries++ < MAX_RESIZE_RETRIES) settlingFrames = maxOf(settlingFrames, 2)
                 val swapDuration = if (measureFrame) System.nanoTime() - swapStart else 0L
                 if (measureFrame) {
                     drawNanos += duration
@@ -287,7 +305,6 @@ private class LavaRenderWorker {
 
     fun refresh(texture: SurfaceTexture) { handler.post {
         if (closed || surface !== texture) return@post
-        egl?.settleViewport()
         settlingFrames = maxOf(settlingFrames, 2)
         requestFrame()
     } }
@@ -326,6 +343,7 @@ private class LavaRenderWorker {
 
     private companion object {
         const val TAG = "AMATV-lava"
+        const val MAX_RESIZE_RETRIES = 8
         val SILENCE = AudioSpectrum()
     }
 }
@@ -338,8 +356,8 @@ private class LavaEglSession(private val texture: SurfaceTexture, width: Int, he
     private val surfaceSize = IntArray(2)
     private val window = Surface(texture)
     private var renderer: LavaGlRenderer? = null
-    private var viewportSettlingFrames = 0
-    private var framesSinceViewportCheck = 0
+    private var requestedWidth = width.coerceAtLeast(1)
+    private var requestedHeight = height.coerceAtLeast(1)
 
     init {
         try {
@@ -379,7 +397,9 @@ private class LavaEglSession(private val texture: SurfaceTexture, width: Int, he
     }
 
     private fun createWindowSurface(width: Int, height: Int) {
-        texture.setDefaultBufferSize(width.coerceAtLeast(1), height.coerceAtLeast(1))
+        requestedWidth = width.coerceAtLeast(1)
+        requestedHeight = height.coerceAtLeast(1)
+        texture.setDefaultBufferSize(requestedWidth, requestedHeight)
         eglSurface = EGL14.eglCreateWindowSurface(
             display, configuration, window, intArrayOf(EGL14.EGL_NONE), 0,
         )
@@ -387,18 +407,18 @@ private class LavaEglSession(private val texture: SurfaceTexture, width: Int, he
         check(EGL14.eglMakeCurrent(display, eglSurface, eglSurface, context))
         check(EGL14.eglSwapInterval(display, 1))
         synchronizeViewport()
-        // Some producers apply the requested buffer size only after the first swap.
-        // Recheck a bounded settling window rather than trusting the requested size
-        // or permanently querying the driver on every animation frame.
-        viewportSettlingFrames = 8
+    }
+
+    private fun querySurface() {
+        check(EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, surfaceSize, 0))
+        check(EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, surfaceSize, 1))
+        check(surfaceSize[0] > 0 && surfaceSize[1] > 0)
     }
 
     private fun synchronizeViewport() {
         // Requested TextureView dimensions are not the EGL drawable's dimensions.
         // A 960x540 viewport in a 1920x1080 drawable paints only its lower-left quarter.
-        check(EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_WIDTH, surfaceSize, 0))
-        check(EGL14.eglQuerySurface(display, eglSurface, EGL14.EGL_HEIGHT, surfaceSize, 1))
-        check(surfaceSize[0] > 0 && surfaceSize[1] > 0)
+        querySurface()
         renderer?.resize(surfaceSize[0], surfaceSize[1])
     }
 
@@ -412,21 +432,26 @@ private class LavaEglSession(private val texture: SurfaceTexture, width: Int, he
         createWindowSurface(width, height)
     }
 
-    /** The consumer may have changed the drawable size behind our back. */
-    fun settleViewport() { viewportSettlingFrames = maxOf(viewportSettlingFrames, 8) }
-
     fun draw(motion: BackdropMotion, colors: FloatArray, measureGpu: Boolean) {
-        // A sparse check also catches buffer resets that arrive without any
-        // callback, without querying the driver on every animation frame.
-        if (viewportSettlingFrames > 0 || ++framesSinceViewportCheck >= VIEWPORT_CHECK_INTERVAL) {
-            synchronizeViewport()
-            framesSinceViewportCheck = 0
-            if (viewportSettlingFrames > 0) viewportSettlingFrames--
-        }
+        // TextureView silently resets the default buffer size to the full View size
+        // whenever it recreates its layer (e.g. on return from HOME). Reassert ours
+        // before the next buffer is dequeued, then match the drawable actually used.
+        texture.setDefaultBufferSize(requestedWidth, requestedHeight)
+        synchronizeViewport()
         renderer?.draw(motion, colors, measureGpu)
     }
     fun gpuTiming(): String = renderer?.gpuTiming() ?: "GPU timer unavailable"
-    fun swap() { check(EGL14.eglSwapBuffers(display, eglSurface)) { "EGL swap failed: ${EGL14.eglGetError()}" } }
+    /** Swaps, and reports whether the drawable no longer matches the frame just drawn. */
+    fun swap(): Boolean {
+        val drawnWidth = surfaceSize[0]
+        val drawnHeight = surfaceSize[1]
+        check(EGL14.eglSwapBuffers(display, eglSurface)) { "EGL swap failed: ${EGL14.eglGetError()}" }
+        querySurface()
+        val moved = surfaceSize[0] != drawnWidth || surfaceSize[1] != drawnHeight ||
+            surfaceSize[0] != requestedWidth || surfaceSize[1] != requestedHeight
+        if (moved) Log.i("AMATV-lava", "Drawable ${drawnWidth}x$drawnHeight -> ${surfaceSize[0]}x${surfaceSize[1]}; requested ${requestedWidth}x$requestedHeight")
+        return moved
+    }
     fun release() {
         if (display != EGL14.EGL_NO_DISPLAY) {
             renderer?.release()
@@ -440,8 +465,6 @@ private class LavaEglSession(private val texture: SurfaceTexture, width: Int, he
         }
         window.release()
     }
-
-    private companion object { const val VIEWPORT_CHECK_INTERVAL = 30 }
 }
 
 /** Four bounded GPU passes: field, horizontal blur, vertical blur, output-resolution dither. */
