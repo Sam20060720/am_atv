@@ -402,4 +402,85 @@ class AppleTtmlParserTest {
         assertEquals(3_250L, AppleTtmlParser.parseTimeMs("3.25s"))
         assertEquals(725L, AppleTtmlParser.parseTimeMs("725ms"))
     }
+
+    // Trimmed from Apple's live syllable-lyrics response for a Traditional
+    // Chinese song requested with `l[lyrics]=zh-Hans&extend=ttmlLocalizations`.
+    private val traditionalSongWithSimplifiedReplacement = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+            xmlns:ttm="http://www.w3.org/ns/ttml#metadata" itunes:timing="Word" xml:lang="zh-Hant">
+          <head><metadata><ttm:agent type="person" xml:id="v1"/>
+            <iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal"><translations>
+              <translation type="replacement" xml:lang="zh-Hans">
+                <text for="L2"><span xmlns="http://www.w3.org/ns/ttml" begin="20.095" end="20.623">依</span><span xmlns="http://www.w3.org/ns/ttml" begin="20.623" end="21.122">旧</span></text>
+                <text for="L3"><span xmlns="http://www.w3.org/ns/ttml" begin="25.474" end="26.487">过</span> <span xmlns="http://www.w3.org/ns/ttml" begin="26.784" end="27.357">却</span><span xmlns="http://www.w3.org/ns/ttml" begin="27.357" end="28.355">无法</span></text>
+              </translation>
+            </translations></iTunesMetadata>
+          </metadata></head>
+          <body><div>
+            <p begin="20.095" end="21.122" itunes:key="L2" ttm:agent="v1"><span begin="20.095" end="20.623">依</span><span begin="20.623" end="21.122">舊</span></p>
+            <p begin="25.474" end="28.355" itunes:key="L3" ttm:agent="v1"><span begin="25.474" end="26.487">過</span> <span begin="26.784" end="27.357">卻</span><span begin="27.357" end="28.355">無法</span></p>
+          </div></body>
+        </tt>
+    """.trimIndent()
+
+    @Test
+    fun simplifiedListenersSeeApplesScriptReplacementInPlaceOfTraditionalLyrics() {
+        for (translations in listOf(false, true)) {
+            val lines = AppleTtmlParser.parse(
+                canonicalTtml = traditionalSongWithSimplifiedReplacement,
+                localizationTtml = null,
+                translationLocale = Locale.forLanguageTag("zh-CN"),
+                includeTranslations = translations,
+                includePronunciations = false,
+                replaceScript = true,
+            )
+            assertEquals(listOf("依旧", "过却无法"), lines.map { line -> line.words.joinToString("") { it.text } })
+            assertEquals("过 却无法", lines[1].words.joinToString("") { it.displayText })
+            assertEquals(listOf(25_474L, 26_784L, 27_357L), lines[1].words.map { it.startMs })
+            // The replacement is the lyric itself, never a translation line beneath it.
+            assertTrue(lines.all { it.translation == null })
+        }
+    }
+
+    @Test
+    fun traditionalListenersKeepTraditionalLyricsWhenOnlyASimplifiedReplacementExists() {
+        val lines = AppleTtmlParser.parse(
+            canonicalTtml = traditionalSongWithSimplifiedReplacement,
+            localizationTtml = null,
+            translationLocale = Locale.forLanguageTag("zh-TW"),
+            includeTranslations = true,
+            includePronunciations = false,
+            replaceScript = true,
+        )
+        assertEquals(listOf("依舊", "過卻無法"), lines.map { line -> line.words.joinToString("") { it.text } })
+        assertTrue(lines.all { it.translation == null })
+    }
+
+    @Test
+    fun aReplacementThatDoesNotLineUpLeavesTheWholeLineInItsOriginalScript() {
+        val misaligned = traditionalSongWithSimplifiedReplacement.replace(
+            """<span xmlns="http://www.w3.org/ns/ttml" begin="26.784" end="27.357">却</span>""",
+            "",
+        )
+        val lines = AppleTtmlParser.parse(
+            canonicalTtml = misaligned,
+            localizationTtml = null,
+            translationLocale = Locale.forLanguageTag("zh-CN"),
+            includeTranslations = false,
+            includePronunciations = false,
+            replaceScript = true,
+        )
+        assertEquals(listOf("依旧", "過卻無法"), lines.map { line -> line.words.joinToString("") { it.text } })
+    }
+
+    @Test
+    fun chineseListenersRequestTheScriptReplacementEvenWithOverlaysOff() {
+        val simplified = LyricsLocalizationRequest("zh-CN", "zh-CN", false, false)
+        assertTrue(simplified.enabled)
+        val query = simplified.queryParameters()
+        assertEquals("zh-Hans", query["l[lyrics]"])
+        assertEquals("ttmlLocalizations", query["extend"])
+        assertFalse(LyricsLocalizationRequest("en-US", "en-US", false, false).enabled)
+    }
 }
+

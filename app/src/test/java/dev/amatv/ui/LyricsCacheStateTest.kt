@@ -5,6 +5,7 @@ import dev.amatv.model.LyricWord
 import dev.amatv.integration.LyricsLocalizationRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,5 +74,21 @@ class LyricsCacheStateTest {
         assertNull(pending.lines.single().words.single().pronunciationText)
         assertTrue(pending.translationReadyFor(requested))
         assertFalse(pending.pronunciationReadyFor(requested))
+    }
+
+    @Test fun scriptReplacedChineseLyricsAreNeverReusedForAnotherScript() {
+        val simplified = LyricsLocalizationRequest("zh-CN", "zh-CN", false, false)
+        val lines = listOf(LyricLine(listOf(LyricWord("依旧", 0L, 1_000L))))
+        val ready = ActiveLyricsState("song", lines, simplified.variantKey, LyricsLoadPhase.Ready)
+
+        assertNotNull(ready.projectResolvedVariant("song", simplified))
+        assertNull(ready.projectResolvedVariant("song", simplified.copy(languageTag = "zh-TW")))
+        assertNull(ready.projectResolvedVariant("song", simplified.copy(languageTag = "en-US")))
+        val pending = ready.pendingVariant("song", simplified.copy(languageTag = "zh-TW"))
+        assertEquals(lines, pending.lines)
+        assertNull(pending.resolvedVariant)
+
+        val english = ActiveLyricsState("song", baseline, both.variantKey, LyricsLoadPhase.Ready)
+        assertNull(english.projectResolvedVariant("song", simplified))
     }
 }

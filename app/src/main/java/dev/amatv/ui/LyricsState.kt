@@ -32,12 +32,29 @@ internal fun ActiveLyricsState.pronunciationReadyFor(requested: LyricsLocalizati
         it.includePronunciations && sameLyricsLanguage(it.pronunciationLanguageTag, requested.pronunciationLanguageTag)
     } == true
 
+/**
+ * Chinese variants swap the main lyric text into the listener's script at parse
+ * time, so no display projection can move text into or out of that script.
+ */
+private fun ActiveLyricsState.sameScriptAs(requested: LyricsLocalizationRequest): Boolean {
+    val resolved = resolvedVariant?.lyricsVariantRequest() ?: return false
+    if (!resolved.replacesScript && !requested.replacesScript) return true
+    return sameLyricsLanguage(resolved.languageTag, requested.languageTag)
+}
+
+/** Text swapped into another script must not be presented as a different variant, even while loading. */
+private fun ActiveLyricsState.carriesScriptOf(requested: LyricsLocalizationRequest): Boolean {
+    val resolved = resolvedVariant?.lyricsVariantRequest() ?: return true
+    return !resolved.replacesScript || sameLyricsLanguage(resolved.languageTag, requested.languageTag)
+}
+
 /** A subset of material already parsed is immediately usable, without another request. */
 internal fun ActiveLyricsState.projectResolvedVariant(
     identity: String,
     requested: LyricsLocalizationRequest,
 ): ActiveLyricsState? {
     if (trackIdentity != identity || lines.isEmpty() || resolvedVariant == null) return null
+    if (!sameScriptAs(requested)) return null
     if (requested.includeTranslations && !translationReadyFor(requested)) return null
     if (requested.includePronunciations && !pronunciationReadyFor(requested)) return null
     return copy(
@@ -53,13 +70,15 @@ internal fun ActiveLyricsState.pendingVariant(
     requested: LyricsLocalizationRequest,
 ): ActiveLyricsState {
     val sourceMatches = trackIdentity == identity
+    // Lines in the other script stay visible while loading, but are not claimed as the new variant.
+    val scriptMatches = carriesScriptOf(requested)
     val translation = sourceMatches && requested.includeTranslations && translationReadyFor(requested)
     val pronunciation = sourceMatches && requested.includePronunciations && pronunciationReadyFor(requested)
     val available = requested.copy(includeTranslations = translation, includePronunciations = pronunciation)
     return ActiveLyricsState(
         trackIdentity = identity,
         lines = if (sourceMatches) lines.map { it.forDisplay(translation, pronunciation) } else emptyList(),
-        resolvedVariant = available.variantKey.takeIf { sourceMatches && lines.isNotEmpty() },
+        resolvedVariant = available.variantKey.takeIf { sourceMatches && scriptMatches && lines.isNotEmpty() },
         phase = LyricsLoadPhase.Loading,
     )
 }

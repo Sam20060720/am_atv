@@ -40,8 +40,15 @@ data class LyricsLocalizationRequest(
     val includeTranslations: Boolean,
     val includePronunciations: Boolean,
 ) {
-    val enabled: Boolean get() = includeTranslations || includePronunciations
     val locale: Locale get() = Locale.forLanguageTag(languageTag).takeUnless { it.language.isBlank() } ?: Locale.ENGLISH
+
+    /**
+     * Chinese listeners see lyrics in their own script. Apple serves the other
+     * script as a word-timed `<translation type="replacement">` that the Music
+     * app shows in place of the original line, not as a translation beneath it.
+     */
+    val replacesScript: Boolean get() = locale.language == "zh"
+    val enabled: Boolean get() = includeTranslations || includePronunciations || replacesScript
     val pronunciationLocale: Locale
         get() = Locale.forLanguageTag(pronunciationLanguageTag)
             .takeUnless { it.language.isBlank() }
@@ -182,6 +189,7 @@ class AppleMusicLyricsClient(
             pronunciationLocale = localization.pronunciationLocale,
             includeTranslations = localization.includeTranslations,
             includePronunciations = localization.includePronunciations,
+            replaceScript = localization.replacesScript,
         )
     }
 
@@ -227,6 +235,7 @@ internal fun LyricsLocalizationRequest.queryParameters(): Map<String, String> = 
     if (enabled) {
         AppleLocaleUtil.getSystemLyricsLanguage(locale).takeIf(String::isNotBlank)?.let {
             put("l[lyrics]", it)
+            if (replacesScript) put("extend", "ttmlLocalizations")
         }
         AppleLocaleUtil.getSystemLyricsScripts(pronunciationLocale).takeIf(Array<String>::isNotEmpty)?.let {
             put("extend", "ttmlLocalizations")
@@ -426,6 +435,11 @@ internal object AppleTtmlParser {
         val backgroundText: String?,
     )
 
+    private data class ParsedReplacement(
+        val mainWords: List<LyricWord>,
+        val backgroundWords: List<LyricWord>,
+    )
+
     private data class ParsedPronunciation(
         val mainText: String?,
         val backgroundText: String?,
@@ -457,6 +471,7 @@ internal object AppleTtmlParser {
         pronunciationLocale: Locale = translationLocale,
         includeTranslations: Boolean,
         includePronunciations: Boolean,
+        replaceScript: Boolean = false,
     ): List<LyricLine> {
         val canonical = parseDocument(
             ttml = canonicalTtml,
@@ -465,9 +480,15 @@ internal object AppleTtmlParser {
             includeTranslations = includeTranslations,
             includePronunciations = includePronunciations,
         )
-        if (canonical.isEmpty() || localizationTtml.isNullOrBlank() ||
-            (!includeTranslations && !includePronunciations)
-        ) return canonical
+        if (canonical.isEmpty()) return canonical
+        if (localizationTtml.isNullOrBlank()) {
+            // With `extend=ttmlLocalizations` Apple may send only the localized
+            // document, which then is the canonical one and carries the replacement.
+            return if (replaceScript) {
+                canonical.withScriptReplacements(parseScriptReplacements(parseRoot(canonicalTtml), translationLocale))
+            } else canonical
+        }
+        if (!includeTranslations && !includePronunciations && !replaceScript) return canonical
 
         val localizedLines = parseDocument(
             ttml = localizationTtml,
@@ -488,8 +509,11 @@ internal object AppleTtmlParser {
         val pronunciations = if (includePronunciations) {
             parsePronunciations(localizedRoot, pronunciationLocale, allowParagraphFallback = true)
         } else emptyMap()
+        val replacements = if (replaceScript) {
+            parseScriptReplacements(localizedRoot, translationLocale)
+        } else emptyMap()
 
-        return canonical.mapIndexed { index, line ->
+        return canonical.withScriptReplacements(replacements).mapIndexed { index, line ->
             val key = line.sourceKey
             val localizedLine = key?.let(localizedByKey::get)
                 ?: localizedByStart[line.startMs]?.singleOrNull()
@@ -1045,7 +1069,7 @@ internal object AppleTtmlParser {
         allowParagraphFallback: Boolean = false,
     ): Map<String, ParsedTranslation> {
         val output = linkedMapOf<String, ParsedTranslation>()
-        val translationGroups = root.descendants("translation")
+        val translationGroups = root.descendants("translation").filterNot { it.isScriptReplacement() }
         val containers = if (translationGroups.isNotEmpty()) {
             listOfNotNull(selectLocalizedElement(translationGroups, targetLocale, preferScript = false))
         } else {
@@ -1054,7 +1078,7 @@ internal object AppleTtmlParser {
             }
         }
         for (container in containers) {
-            val texts = container.descendants("text").filterNot { it.isInsidePronunciation() }
+            val texts = container.descendants("text").filterNot { it.isInsidePronunciation() || it.isInsideScriptReplacement() }
             for (textEl in selectLocalizedElements(texts, targetLocale, preferScript = false)) {
                 val key = textEl.attributeByLocalName("for") ?: continue
                 val mainText = textEl.mainText(includeBg = false).trim().takeIf { it.isNotEmpty() }
@@ -1066,7 +1090,7 @@ internal object AppleTtmlParser {
             }
         }
         if (output.isEmpty()) {
-            val texts = root.descendants("text").filterNot { it.isInsidePronunciation() }
+            val texts = root.descendants("text").filterNot { it.isInsidePronunciation() || it.isInsideScriptReplacement() }
             for (element in selectLocalizedElements(texts, targetLocale, preferScript = false)) {
                 val key = element.attributeByLocalName("for") ?: continue
                 val mainText = element.mainText(includeBg = false).trim().takeIf { it.isNotEmpty() }
@@ -1079,7 +1103,8 @@ internal object AppleTtmlParser {
         }
         if (output.isEmpty() && allowParagraphFallback) {
             val paragraphs = root.descendants("p").filter {
-                !it.isInsidePronunciation() && (it.lineKey() != null || it.attributeByLocalName("for") != null)
+                !it.isInsidePronunciation() && !it.isInsideScriptReplacement() &&
+                    (it.lineKey() != null || it.attributeByLocalName("for") != null)
             }
             for (element in selectLocalizedElements(paragraphs, targetLocale, preferScript = false)) {
                 val key = element.lineKey() ?: element.attributeByLocalName("for") ?: continue
@@ -1092,6 +1117,88 @@ internal object AppleTtmlParser {
             }
         }
         return output
+    }
+
+    private fun Element.isScriptReplacement(): Boolean =
+        localTag.equals("translation", ignoreCase = true) &&
+            attributeByLocalName("type").equals("replacement", ignoreCase = true)
+
+    private fun Element.isInsideScriptReplacement(): Boolean {
+        var current: Node? = parentNode
+        while (current is Element) {
+            if (current.isScriptReplacement()) return true
+            current = current.parentNode
+        }
+        return false
+    }
+
+    /** Only a replacement written in the listener's own script may stand in for the original. */
+    private fun parseScriptReplacements(root: Element, targetLocale: Locale): Map<String, ParsedReplacement> {
+        val targetScripts = localeParts(targetLocale).scripts
+        if (targetScripts.isEmpty()) return emptyMap()
+        val group = selectLocalizedElement(
+            root.descendants("translation").filter { it.isScriptReplacement() },
+            targetLocale,
+            preferScript = true,
+        )?.takeIf { element ->
+            element.resolvedLanguageTag()?.let { localeParts(it).scripts.any(targetScripts::contains) } == true
+        } ?: return emptyMap()
+        val output = linkedMapOf<String, ParsedReplacement>()
+        for (textEl in group.descendants("text")) {
+            val key = textEl.attributeByLocalName("for") ?: continue
+            val mainWords = textEl.timedLeafSpans(includeBg = false).mapNotNull { it.replacementWord() }
+            val backgroundWords = textEl.childElements()
+                .filter { it.isBgSpan() }
+                .flatMap { it.timedLeafSpans(includeBg = true) }
+                .mapNotNull { it.replacementWord() }
+            if (mainWords.isNotEmpty() || backgroundWords.isNotEmpty()) {
+                output.putIfAbsent(key, ParsedReplacement(mainWords, backgroundWords))
+            }
+        }
+        return output
+    }
+
+    private fun List<LyricLine>.withScriptReplacements(replacements: Map<String, ParsedReplacement>): List<LyricLine> =
+        if (replacements.isEmpty()) this else map { line ->
+            line.sourceKey?.let(replacements::get)?.let { replacement ->
+                line.copy(
+                    words = replaceScript(line.words, replacement.mainWords),
+                    backgroundWords = replaceScript(line.backgroundWords, replacement.backgroundWords),
+                )
+            } ?: line
+        }
+
+    private fun Element.replacementWord(): LyricWord? {
+        val start = time("begin") ?: return null
+        val end = timeEnd(start) ?: return null
+        val text = textContent?.trim().orEmpty()
+        return if (text.isEmpty()) null else LyricWord(text, start, end.coerceAtLeast(start + 1L))
+    }
+
+    /**
+     * Swaps text unit for unit and keeps every canonical timing, grouping and spacing.
+     * A replacement that does not line up with the original is ignored as a whole,
+     * so a line is never shown half in one script and half in the other.
+     */
+    private fun replaceScript(canonicalWords: List<LyricWord>, replacementWords: List<LyricWord>): List<LyricWord> {
+        if (canonicalWords.isEmpty() || replacementWords.size != canonicalWords.size) return canonicalWords
+        if (canonicalWords.zip(replacementWords).any { (word, replacement) ->
+                kotlin.math.abs(word.startMs - replacement.startMs) > 20L
+            }) return canonicalWords
+        return canonicalWords.zip(replacementWords) { word, replacement ->
+            word.copy(
+                text = word.text.withReplacedCore(replacement.text),
+                displayText = word.displayText.withReplacedCore(replacement.text),
+            )
+        }
+    }
+
+    /** Keeps the canonical brackets and whitespace around the replaced text. */
+    private fun String.withReplacedCore(replacement: String): String {
+        fun Char.isFrame() = isWhitespace() || this in "()（）"
+        val core = replacement.trim { it.isFrame() }
+        if (core.isEmpty() || all { it.isFrame() }) return this
+        return takeWhile { it.isFrame() } + core + takeLastWhile { it.isFrame() }
     }
 
     private fun parsePronunciations(
