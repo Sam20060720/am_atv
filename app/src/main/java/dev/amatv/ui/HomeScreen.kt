@@ -211,7 +211,7 @@ private fun ContentShelf.hasClassicEyebrowBand() = items.isEmpty() || items.any 
 }
 
 private fun ContentShelf.featuredHeight(layout: HomeShelfLayout) = layout.showcaseHeight -
-    if (layout.classic && !hasClassicEyebrowBand()) 24.dp else 0.dp
+    if (layout.classic && !hasClassicEyebrowBand()) ClassicBrowseVisuals.ShowcaseEyebrowHeight else 0.dp
 
 private fun ContentShelf.rowHeight(layout: HomeShelfLayout) = when {
     id == BrowseInlineSection.Genres.shelfId -> 76.dp + BrowseTokens.RowVerticalPadding * 2
@@ -1671,7 +1671,7 @@ private fun LibraryLoadMoreCard(
     })
     val cardHeight = when {
         compact -> 76.dp
-        featured -> homeLayout.showcaseHeight - if (homeLayout.classic && !reserveClassicEyebrow) 24.dp else 0.dp
+        featured -> homeLayout.showcaseHeight - if (homeLayout.classic && !reserveClassicEyebrow) ClassicBrowseVisuals.ShowcaseEyebrowHeight else 0.dp
         else -> homeLayout.cardHeight
     }
     FocusSurface(
@@ -1938,8 +1938,8 @@ private fun ClassicTopPick(
             genericEyebrows.none { generic -> it.equals(generic, ignoreCase = true) }
     }.orEmpty()
     Column(Modifier.width(ClassicBrowseVisuals.ShowcaseWidth)
-        .height(ClassicBrowseVisuals.ShowcaseHeight - if (reserveClassicEyebrow) 0.dp else 24.dp)) {
-        if (reserveClassicEyebrow) Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.TopStart) {
+        .height(ClassicBrowseVisuals.ShowcaseHeight - if (reserveClassicEyebrow) 0.dp else ClassicBrowseVisuals.ShowcaseEyebrowHeight)) {
+        if (reserveClassicEyebrow) Box(Modifier.fillMaxWidth().height(ClassicBrowseVisuals.ShowcaseEyebrowHeight), contentAlignment = Alignment.TopStart) {
             if (contentReady.value) Text(distinctEyebrow,
                 color = Color.White.copy(alpha = 0.62f), fontSize = 14.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1952,7 +1952,7 @@ private fun ClassicTopPick(
             modifier = focusModifier.catalogMenuKey(track)
                 .onFocusChanged { if (it.isFocused) backdrop?.select(track) }
                 .homeCardSemantics(track, contentReady, warmup != null)
-                .fillMaxWidth().height(256.dp),
+                .fillMaxWidth().height(ClassicBrowseVisuals.ShowcaseCardHeight),
             cornerRadius = ClassicBrowseVisuals.ShowcaseRadius,
             focusedScale = ClassicBrowseVisuals.ShowcaseFocusScale, focusedLift = ClassicBrowseVisuals.CardLift,
             restingElevation = 0.dp, focusedElevation = 0.dp, showBorder = false,
@@ -1970,7 +1970,7 @@ private fun ClassicTopPick(
                         HomeArtworkLayer(artwork, presentation.ready, Modifier.fillMaxSize(),
                             animate = rememberBrowseMotionReady(focused), cornerRadius = 0.dp)
                     }
-                    Column(Modifier.fillMaxWidth().height(72.dp)
+                    Column(Modifier.fillMaxWidth().height(ClassicBrowseVisuals.ShowcaseCaptionHeight)
                         .background(Brush.verticalGradient(listOf(
                             Color.Black.copy(alpha = 0.08f), Color.Black.copy(alpha = 0.32f))))
                         .padding(horizontal = 12.dp, vertical = 10.dp),

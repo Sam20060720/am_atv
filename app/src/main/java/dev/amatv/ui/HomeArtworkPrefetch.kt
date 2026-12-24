@@ -9,7 +9,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import dev.amatv.model.Track
 import dev.amatv.integration.ContentCache
@@ -78,7 +77,6 @@ internal fun homeArtworkPresentation(track: Track, featured: Boolean, layout: Ho
         portraitAspect,
     )?.aspectRatio?.let { it < 0.9f } == true
     val height = when {
-        layout.classic && featured -> 184.dp
         portrait -> layout.showcaseHeight
         else -> width
     }

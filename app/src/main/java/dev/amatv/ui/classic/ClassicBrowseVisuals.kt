@@ -13,7 +13,12 @@ internal object ClassicBrowseVisuals {
     val CardLift = 2.dp
     const val CardFocusScale = 1.035f
     val ShowcaseWidth = 210.dp
-    val ShowcaseHeight = 280.dp
+    /** Square, like the covers it shows: a shorter band crops their baked-in logos and text. */
+    val ShowcaseArtworkHeight = ShowcaseWidth
+    val ShowcaseCaptionHeight = 60.dp
+    val ShowcaseEyebrowHeight = 24.dp
+    val ShowcaseCardHeight = ShowcaseArtworkHeight + ShowcaseCaptionHeight
+    val ShowcaseHeight = ShowcaseEyebrowHeight + ShowcaseCardHeight
     val ShowcaseRadius = 14.dp
     const val ShowcaseFocusScale = 1.03f
 }

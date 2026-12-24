@@ -19,7 +19,7 @@ class HomeArtworkPrefetchTest {
             catalogKind = dev.amatv.model.CatalogKind.Playlist, motionArtworkVariants = listOf(background, square))
         for (classic in listOf(false, true)) {
             val artwork = assertCover(playlist, true, classic, square.previewUrl,
-                if (classic) 210.dp else 200.dp, if (classic) 184.dp else 200.dp)
+                if (classic) 210.dp else 200.dp, if (classic) 210.dp else 200.dp)
             assertFalse(artwork.portrait)
             assertEquals(listOf(square), artwork.track.motionArtworkVariants)
             assertEquals(playlist.id, artwork.track.id)
@@ -34,7 +34,7 @@ class HomeArtworkPrefetchTest {
             motionArtworkVariants = listOf(square, portrait))
         assertFalse(assertCover(track, false, true, square.previewUrl, 168.dp, 168.dp).portrait)
         assertFalse(assertCover(track, false, false, square.previewUrl, 124.dp, 124.dp).portrait)
-        assertFalse(assertCover(track, true, true, square.previewUrl, 210.dp, 184.dp).portrait)
+        assertFalse(assertCover(track, true, true, square.previewUrl, 210.dp, 210.dp).portrait)
         assertTrue(assertCover(track, true, false, portrait.previewUrl, 200.dp, 278.dp).portrait)
     }
 
