@@ -298,10 +298,6 @@ internal class AppleMusicVideoEngine(context: Context) {
         private val VIDEO_ATTRIBUTES = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
 
-        /** Apple music videos are Widevine-only on Android. */
-        fun deviceSupported(): Boolean = runCatching { MediaDrm.isCryptoSchemeSupported(C.WIDEVINE_UUID) }
-            .getOrDefault(false)
-
         /** False only when the connected display reports no HDCP; unknown is not a reason to downgrade. */
         private fun displayOutputsProtectedHd(): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return true

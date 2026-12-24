@@ -6,6 +6,7 @@
     <string name="audio_quality_lossless">無損 · ALAC</string>
     <string name="audio_quality_hires">高解析度無損 · ALAC</string>
     <string name="audio_quality_unavailable">暫不支援</string>
+    <string name="audio_quality_device_unsupported">此裝置不支援</string>
     <string name="audio_quality_atmos">Dolby Atmos</string>
     <string name="audio_quality_atmos_hint">支援的歌曲與裝置優先使用 Atmos，其餘使用所選的 AAC 音質。</string>
 </resources>

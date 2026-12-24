@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.atomic.AtomicLong
 import dev.amatv.BuildConfig
+import dev.amatv.integration.audio.widevineSupported
 import dev.amatv.model.ContentShelf
 import dev.amatv.model.CatalogResourcePage
 import dev.amatv.model.CatalogResourceProfile
@@ -184,9 +185,8 @@ class MusicServices(context: Context) : RecommendationProvider {
     val catalogCharts get() = api.catalogCharts
     val mediaCapabilities get() = bridge.mediaCapabilities
     val presentationCapabilities get() = CatalogPresentationCapabilities(mediaCapabilities,
-        videoRendererInstalled = musicVideoPlaybackAvailable,
+        videoRendererInstalled = widevineSupported,
         stationWebPlaybackAvailable = stationPlayer.available)
-    private val musicVideoPlaybackAvailable by lazy { AppleMusicVideoEngine.deviceSupported() }
     private val musicVideos = AppleMusicVideoResolver()
 
     // ---- Music video engine contract (UI side relies on exactly these two members) ----
@@ -201,7 +201,7 @@ class MusicServices(context: Context) : RecommendationProvider {
 
     /** Music videos are ordinary queue occurrences on the app-owned video engine; the SDK never sees them. */
     private suspend fun resolveMusicVideo(track: Track, developerToken: String, userToken: String): AppleMusicVideoAsset {
-        if (!musicVideoPlaybackAvailable) throw musicVideoPreparationFailure(MusicVideoFailure.Unsupported)
+        if (!widevineSupported) throw musicVideoPreparationFailure(MusicVideoFailure.Unsupported)
         return when (val resolved = musicVideos.resolve(track, developerToken, userToken)) {
             is MusicVideoResolution.Ready -> resolved.asset
             MusicVideoResolution.Unavailable -> throw musicVideoPreparationFailure(MusicVideoFailure.Unavailable)
@@ -234,7 +234,7 @@ class MusicServices(context: Context) : RecommendationProvider {
     }
 
     private fun nativeUpcoming(entries: List<NativeQueueEntry>): List<NativeQueueEntry> =
-        if (audioQualityPreferences.selection.value.let { it.atmosEnabled || it.quality == AudioQuality.Efficient })
+        if (audioQualityPreferences.selection.value.playableOn(widevineSupported).needsWidevine)
             emptyList() else nativeSdkUpcoming(entries)
 
     /** Opaque per-authorization cache boundary; tokens never reach cache keys or logs. */
@@ -596,11 +596,10 @@ class MusicServices(context: Context) : RecommendationProvider {
         return playbackPreparation.withLock {
             withContext(Dispatchers.Default) {
                 if (playWhenReady) mediaSession.playbackRequested()
-                val selected = audioQualityPreferences.selection.value
+                val selected = audioQualityPreferences.selection.value.playableOn(widevineSupported)
                 val selection = if (selected.atmosEnabled && !hlsPlayer.canPlayAtmos())
                     selected.copy(atmosEnabled = false) else selected
-                val asset = if (track.catalogKind == CatalogKind.Song &&
-                    (selection.atmosEnabled || selection.quality == AudioQuality.Efficient)) {
+                val asset = if (track.catalogKind == CatalogKind.Song && selection.needsWidevine) {
                     audioAssets.resolve(track, developerToken, userToken, selection)
                 } else null
                 ensureActive()

@@ -10,6 +10,8 @@
 
 無損與高解析度無損目前無法選取。
 
+高效率 AAC 與 Dolby Atmos 使用 Widevine 加密的 HLS 音軌。裝置沒有 Widevine 時，設定頁會標示這兩項「此裝置不支援」，歌曲改用高音質 AAC 播放，原本的設定會保留。
+
 ## 排查播放問題
 
 - `AppleAudioAssetResolver` 以帳號地區和歌曲的 `playParams` 找音軌。預設 AAC 由原生 MusicKit 播放。需要選擇音軌時，`MusicServices` 將可用的 HLS 音軌交給 `AppleHlsPlayer`。

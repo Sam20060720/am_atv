@@ -29,16 +29,19 @@ import androidx.compose.ui.unit.sp
 import dev.amatv.R
 import dev.amatv.integration.AudioQuality
 import dev.amatv.integration.AudioQualityPreferences
+import dev.amatv.integration.AudioQualitySelection
+import dev.amatv.integration.audio.widevineSupported
 
 @Composable
 internal fun AudioQualitySettings(preferences: AudioQualityPreferences, navigationFocus: FocusRequester) {
-    val selection by preferences.selection.collectAsState()
+    val stored by preferences.selection.collectAsState()
+    val selection = stored.playableOn(widevineSupported)
     Spacer(Modifier.height(18.dp))
     Text(stringResource(R.string.audio_quality_title), color = Color.White,
         fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
     Text(stringResource(R.string.audio_quality_hint), color = Color.White.copy(alpha = .62f), fontSize = 14.sp)
     Spacer(Modifier.height(8.dp))
-    AudioQuality.entries.forEach { quality ->
+    AudioQuality.entries.filter { widevineSupported || !AudioQualitySelection(it).needsWidevine }.forEach { quality ->
         val isSelected = quality == selection.quality
         FocusSurface(
             onClick = { preferences.setQuality(quality) },
@@ -62,25 +65,32 @@ internal fun AudioQualitySettings(preferences: AudioQualityPreferences, navigati
         }
         Spacer(Modifier.height(8.dp))
     }
+    if (!widevineSupported) {
+        UnavailableAudioQualityRow(stringResource(R.string.audio_quality_efficient),
+            stringResource(R.string.audio_quality_device_unsupported))
+        Spacer(Modifier.height(8.dp))
+    }
     UnavailableAudioQualityRow(stringResource(R.string.audio_quality_lossless))
     Spacer(Modifier.height(8.dp))
     UnavailableAudioQualityRow(stringResource(R.string.audio_quality_hires))
     Spacer(Modifier.height(12.dp))
-    SettingsBooleanToggle(stringResource(R.string.audio_quality_atmos), selection.atmosEnabled,
+    if (widevineSupported) SettingsBooleanToggle(stringResource(R.string.audio_quality_atmos), selection.atmosEnabled,
         { preferences.setAtmosEnabled(!selection.atmosEnabled) }, navigationFocus, "settings-dolby-atmos")
+    else UnavailableAudioQualityRow(stringResource(R.string.audio_quality_atmos),
+        stringResource(R.string.audio_quality_device_unsupported))
     Text(stringResource(R.string.audio_quality_atmos_hint), color = Color.White.copy(alpha = .62f),
         fontSize = 14.sp, modifier = Modifier.width(614.dp).padding(top = 6.dp))
 }
 
-/** Informational until full-track authorization is available; never a dead remote target. */
+/** Informational for a quality this app or device cannot play; never a dead remote target. */
 @Composable
-private fun UnavailableAudioQualityRow(label: String) {
+private fun UnavailableAudioQualityRow(label: String, reason: String = stringResource(R.string.audio_quality_unavailable)) {
     Row(Modifier.width(614.dp).height(46.dp)
         .background(Color.White.copy(alpha = .05f), RoundedCornerShape(23.dp))
         .padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween) {
         Text(label, color = Color.White.copy(alpha = .4f), fontSize = 15.sp,
             modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(stringResource(R.string.audio_quality_unavailable), color = Color.White.copy(alpha = .4f), fontSize = 14.sp)
+        Text(reason, color = Color.White.copy(alpha = .4f), fontSize = 14.sp)
     }
 }

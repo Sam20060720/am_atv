@@ -1,5 +1,6 @@
 package dev.amatv.integration.audio
 
+import android.media.MediaDrm
 import android.util.Base64
 import androidx.media3.common.C
 import androidx.media3.common.DrmInitData
@@ -8,6 +9,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.ExoMediaDrm
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.UnsupportedDrmException
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.hls.playlist.HlsPlaylist
 import androidx.media3.exoplayer.hls.playlist.HlsMultivariantPlaylist
@@ -19,6 +21,11 @@ import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+
+/** Apple's encrypted HLS is Widevine-only on Android; some TVs ship without that plugin. */
+internal val widevineSupported: Boolean by lazy {
+    runCatching { MediaDrm.isCryptoSchemeSupported(C.WIDEVINE_UUID) }.getOrDefault(false)
+}
 
 /**
  * One Apple Widevine HLS item: the license exchange, the service certificate and the
@@ -49,7 +56,13 @@ internal fun appleWidevineHlsFactory(
         }, assetSession = assetSession)
     val manager = DefaultDrmSessionManager.Builder()
         .setUuidAndExoMediaDrmProvider(C.WIDEVINE_UUID) { uuid ->
-            val framework = FrameworkMediaDrm.newInstance(uuid)
+            val framework = try {
+                FrameworkMediaDrm.newInstance(uuid)
+            } catch (error: UnsupportedDrmException) {
+                // This runs on ExoPlayer's playback thread, which reports runtime exceptions
+                // through onPlayerError but lets a checked one kill the process.
+                throw IllegalStateException("Widevine is unavailable", error)
+            }
             try {
                 certificate?.let {
                     framework.setPropertyByteArray("serviceCertificate", it)

@@ -10,7 +10,14 @@ enum class AudioQuality { Efficient, High }
 data class AudioQualitySelection(
     val quality: AudioQuality = AudioQuality.High,
     val atmosEnabled: Boolean = false,
-)
+) {
+    /** Only the plain High route avoids Apple's Widevine-encrypted HLS assets. */
+    val needsWidevine: Boolean get() = atmosEnabled || quality == AudioQuality.Efficient
+
+    /** The stored choice stays untouched; a device without Widevine plays the MusicKit route instead. */
+    fun playableOn(widevineSupported: Boolean): AudioQualitySelection =
+        if (needsWidevine && !widevineSupported) AudioQualitySelection() else this
+}
 
 /** A playback preparation captures this choice; changing it never interrupts the current song. */
 class AudioQualityPreferences(context: Context) {
