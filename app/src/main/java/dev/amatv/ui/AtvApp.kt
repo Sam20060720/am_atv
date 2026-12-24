@@ -2276,6 +2276,10 @@ fun AmAtvApp() {
                 LocalEditorialArtworkLoader provides remember(services, contentAccountScope, contentLanguageTag, cacheSettings.revision) {
                     EditorialArtworkLoader(cached = services::cachedEditorialArtwork, load = services::editorialArtwork)
                 },
+                LocalPlaylistCoverLoader provides remember(services, contentAccountScope, cacheSettings.revision) {
+                    PlaylistCoverLoader(cached = { services.cachedPlaylistCovers(contentAccountScope, it) },
+                        load = { services.playlistCovers(contentAccountScope, it) })
+                },
                 LocalCatalogActionMenu provides showCatalogActions,
                 LocalCatalogMenuAnchorReporter provides reportCatalogAnchor,
             ) {

@@ -88,6 +88,17 @@ class CollectionTracksTest {
         assertEquals(listOf("1", "1", "1", "2"), tracks.map { it.catalogId })
     }
 
+    @Test fun playlistCoversReadOneSmallPageAndKeepTheFirstDifferentCovers() = runBlocking {
+        val paths = mutableListOf<String>()
+        fun withCover(id: Int) = """{"id":"$id","type":"songs","attributes":{"name":"S","artistName":"A","artwork":{"url":"https://example.test/$id.jpg"}}}"""
+        val covers = api.playlistCoverUrls(collection()) { path, _ ->
+            paths += path
+            JSONObject("""{"data":[${listOf(1, 1, 2, 3, 4, 5).joinToString(",") { withCover(it) }}],"next":"/v1/catalog/tw/playlists/pl.test/tracks?offset=25"}""")
+        }
+        assertEquals(listOf("/v1/catalog/tw/playlists/pl.test/tracks?offset=0&limit=25"), paths)
+        assertEquals((1..4).map { "https://example.test/$it.jpg" }, covers)
+    }
+
     @Test fun relationshipMetadataKeepsRawVideoOffsetsAndRepeatedSongOccurrences() = runBlocking {
         val page = api.collectionTracksPage(collection(), fetchPage = { _, _ ->
             JSONObject("""{"data":[${song("1")},{"id":"mv","type":"music-videos"},${song("1")}],"meta":{"total":3}}""")

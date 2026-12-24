@@ -718,6 +718,20 @@ class AppleMusicApi(
             collectionTracksPage(collection, nextPage, reversePlaylist) { path, needsUserToken -> requestRoot(path, needsUserToken) }
         }
 
+    /** Covers of a playlist's first tracks, for a playlist that Apple supplies without artwork. */
+    suspend fun playlistCoverUrls(playlist: Track): List<String> = withCurrentAuthorization {
+        playlistCoverUrls(playlist) { path, needsUserToken -> requestRoot(path, needsUserToken) }
+    }
+
+    internal suspend fun playlistCoverUrls(
+        playlist: Track,
+        fetchPage: suspend (String, Boolean) -> JSONObject,
+    ): List<String> {
+        require(playlist.catalogKind == CatalogKind.Playlist)
+        val request = playlist.collectionRequest(effectiveStorefront())
+        return distinctCovers(collectionTracksPage(request, request.range(0, PLAYLIST_COVER_TRACKS), fetchPage).items)
+    }
+
     internal suspend fun sampleCollectionShuffleSong(collection: Track, total: Int): CollectionShuffleSample? =
         sampleCollectionShuffleSong(collection, total, { path, user -> requestRoot(path, user) })
 

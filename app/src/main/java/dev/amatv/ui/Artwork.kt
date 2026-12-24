@@ -301,6 +301,7 @@ private fun ArtworkSurface(
     var previewFailed by remember(preview, original) { mutableStateOf(false) }
     val primary = preview ?: original
     val url = if (previewFailed) original?.takeUnless { it == primary } else primary
+    val trackCovers = if (primary == null) rememberPlaylistCovers(track) else emptyList()
     val placeholder = remember(track.id, track.palette) { SyntheticArtworkPainter(track) }
     val contentScale = if (track.catalogKind == dev.amatv.model.CatalogKind.Station) ContentScale.Fit else ContentScale.Crop
     // Metadata can arrive after the catalog cover. Keep its decoded picture
@@ -351,6 +352,8 @@ private fun ArtworkSurface(
                     original != null && preview != null && preview != original) previewFailed = true
             },
         )
+        // The generated cover above stays as the backing while the tiles load.
+        if (trackCovers.isNotEmpty()) PlaylistCoverMosaic(trackCovers)
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.18f))),

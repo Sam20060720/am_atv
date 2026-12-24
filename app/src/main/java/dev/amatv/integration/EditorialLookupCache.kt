@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.withPermit
 /** Small optional-metadata reads survive a focus visit; never fan out across a shelf. */
 internal class EditorialLookupCache<V>(
     private val now: () -> Long = System::currentTimeMillis,
+    private val capacity: Int = 48,
     private val lifetime: (V) -> Long,
 ) {
     private data class Entry<V>(val value: V, val expires: Long)
@@ -49,7 +50,7 @@ internal class EditorialLookupCache<V>(
                         mutex.withLock {
                             synchronized(entries) {
                                 entries[key] = Entry(value, now() + lifetime(value))
-                                while (entries.size > 48) entries.remove(entries.keys.first())
+                                while (entries.size > capacity) entries.remove(entries.keys.first())
                             }
                         }
                         value

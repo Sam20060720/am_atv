@@ -175,6 +175,12 @@ class MusicServices(context: Context) : RecommendationProvider {
         publicArtwork = publicEditorialMotion::artwork,
         cacheGeneration = { contentCache.generation },
     )
+    private val playlistCoverResolver = PlaylistCoverResolver(load = api::playlistCoverUrls,
+        cacheGeneration = { contentCache.generation })
+    internal fun cachedPlaylistCovers(scope: String, playlist: Track): List<String>? =
+        playlistCoverResolver.cached(scope, playlist)
+    internal suspend fun playlistCovers(scope: String, playlist: Track): List<String> =
+        playlistCoverResolver.covers(scope, playlist) { load -> withAuthorizationScope(scope, load) }
     internal suspend fun editorialArtwork(item: Track): Track =
         if (artworkMotionPreferences.enabled.value) editorialArtworkResolver.artwork(item) else item
     internal fun cachedEditorialArtwork(item: Track): Track =
