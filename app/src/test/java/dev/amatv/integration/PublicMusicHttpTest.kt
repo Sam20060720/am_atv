@@ -81,8 +81,26 @@ class PublicMusicHttpTest {
         assertEquals(PublicMusicHtml("page", "cn"), pending.await())
     }
 
+    @Test fun regionalRedirectToTheStorefrontRootStillLoadsTheRequestedPage() = runBlocking {
+        for (root in listOf("/cn", "/cn/", "https://music.apple.com/cn")) {
+            val calls = mutableListOf<PendingCall>()
+            val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                fetchPublicMusicPage("https://music.apple.com/tr/new", "zh-Hans-CN", maxRequests = 3,
+                    calls = Call.Factory { PendingCall(it).also { created -> calls += created } },
+                    followRegionalRedirect = true)
+            }
+            calls.first().reply(302, root)
+            kotlinx.coroutines.yield()
+            assertEquals(listOf("https://music.apple.com/tr/new", "https://music.apple.com/cn/new"),
+                calls.map { it.request().url.toString() })
+            calls.last().reply(200)
+            assertEquals(PublicMusicHtml("page", "cn"), pending.await())
+        }
+    }
+
     @Test fun regionalRedirectCannotChangeThePageHostOrStorefrontTwice() = runBlocking {
-        for (redirects in listOf(listOf("/cn/radio"), listOf("https://example.test/cn/new"), listOf("/cn/new", "/jp/new"))) {
+        for (redirects in listOf(listOf("/cn/radio"), listOf("https://example.test/cn/new"),
+            listOf("https://example.test/cn"), listOf("/tr"), listOf("/cn/new", "/jp/new"), listOf("/cn", "/jp"))) {
             val calls = mutableListOf<PendingCall>()
             val pending = async(start = CoroutineStart.UNDISPATCHED) { runCatching {
                 fetchPublicMusicPage("https://music.apple.com/tr/new", "en",
