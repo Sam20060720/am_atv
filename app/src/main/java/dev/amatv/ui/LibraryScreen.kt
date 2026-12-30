@@ -614,7 +614,7 @@ private fun LibraryCover(track: Track, modifier: Modifier, onClick: () -> Unit) 
             Box(Modifier.fillMaxWidth().aspectRatio(1f)
                 .coverShadow(focused, if (artist) 96.dp else radius)
                 .coverHairline(if (artist) 96.dp else radius)) {
-                if (track.posterForAspect().isNullOrBlank() && track.motionForAspect(1f) == null) {
+                if (!track.hasCover()) {
                     Box(Modifier.fillMaxSize().clip(shape).background(Color.White.copy(alpha = 0.055f)), Alignment.Center) {
                         Icon(if (artist) Icons.Rounded.Person else if (track.resourceType == "library-playlist-folders") Icons.Rounded.Folder else Icons.Rounded.Album, null,
                             tint = Color.White.copy(alpha = 0.32f), modifier = Modifier.size(34.dp))
@@ -643,7 +643,7 @@ private fun LibrarySong(track: Track, modifier: Modifier, onClick: () -> Unit) {
         padding = PaddingValues(horizontal = 9.dp)) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (track.posterForAspect().isNullOrBlank() && track.motionForAspect(1f) == null) Icon(Icons.Rounded.Album, null, Modifier.size(artworkSize), Color.White.copy(alpha = 0.3f))
+            if (!track.hasCover()) Icon(Icons.Rounded.Album, null, Modifier.size(artworkSize), Color.White.copy(alpha = 0.3f))
             else MotionArtwork(track, Modifier.size(artworkSize), animate = false, cornerRadius = 4.dp)
             Column(Modifier.weight(1f)) {
                 TrackTitle(track, color = Color.White.copy(alpha = 0.92f), fontSize = if (classic) 16.sp else 13.sp, lineHeight = if (classic) 20.sp else 17.sp, fontWeight = FontWeight.Medium,

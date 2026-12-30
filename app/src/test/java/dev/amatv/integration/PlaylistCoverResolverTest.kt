@@ -28,7 +28,7 @@ class PlaylistCoverResolverTest {
     @Test fun coversAreReadOncePerDayAndPerAccount() = runBlocking {
         var now = 0L
         var reads = 0
-        val resolver = PlaylistCoverResolver(load = { reads++; listOf(cover(reads)) }, now = { now })
+        val resolver = PlaylistCoverResolver(load = { _, _ -> reads++; listOf(cover(reads)) }, now = { now })
         assertNull(resolver.cached("a", playlist()))
         assertEquals(listOf(cover(1)), resolver.covers("a", playlist()))
         assertEquals(listOf(cover(1)), resolver.covers("a", playlist()))
@@ -40,14 +40,14 @@ class PlaylistCoverResolverTest {
     }
 
     @Test fun aPlaylistWithItsOwnArtworkIsNeverRead() = runBlocking {
-        val resolver = PlaylistCoverResolver(load = { error("Must not fetch") })
+        val resolver = PlaylistCoverResolver(load = { _, _ -> error("Must not fetch") })
         assertEquals(emptyList<String>(), resolver.covers("a", playlist(artwork = cover(9))))
         assertEquals(emptyList<String>(), resolver.covers("a", playlist(artwork = cover(9)).copy(catalogKind = CatalogKind.Album)))
     }
 
     @Test fun aFailedReadIsNotRememberedAsAPlaylistWithoutCovers() = runBlocking {
         var fail = true
-        val resolver = PlaylistCoverResolver(load = { if (fail) throw IOException() else listOf(cover(1)) })
+        val resolver = PlaylistCoverResolver(load = { _, _ -> if (fail) throw IOException() else listOf(cover(1)) })
         assertEquals(emptyList<String>(), resolver.covers("a", playlist()))
         assertNull(resolver.cached("a", playlist()))
         fail = false

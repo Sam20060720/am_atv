@@ -1,5 +1,6 @@
 package dev.amatv.ui
 
+import dev.amatv.integration.needsTrackCovers
 import dev.amatv.model.EditorialMotionAsset
 import dev.amatv.model.CatalogKind
 import dev.amatv.model.Track
@@ -34,6 +35,10 @@ internal fun Track.posterForAspect(aspectRatio: Float = 1f): String? =
     motionForAspect(aspectRatio)?.previewUrl?.takeIf { it.startsWith("https://") }
         ?: artworkUrl?.takeIf { it.startsWith("https://") }
         ?: motionPreviewUrl?.takeIf { it.startsWith("https://") }
+
+/** Whether [MotionArtwork] has a picture to show; without one a card draws its type icon instead. */
+internal fun Track.hasCover(): Boolean =
+    needsTrackCovers() || !posterForAspect().isNullOrBlank() || motionForAspect(1f) != null
 
 /** Playlist tall assets may be text-free backgrounds, not complete cover art. */
 internal fun Track.forHomePlaylistArtwork(): Track {

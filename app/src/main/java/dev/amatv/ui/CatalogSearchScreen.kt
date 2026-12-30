@@ -674,7 +674,7 @@ private fun SearchCover(item: Track, modifier: Modifier, onOpen: () -> Unit) {
         onLongClick = actions?.let { { it(item) } }) { focused ->
         Column(horizontalAlignment = if (artist) Alignment.CenterHorizontally else Alignment.Start) {
             Box(Modifier.fillMaxWidth().aspectRatio(1f).coverShadow(focused, radius).coverHairline(radius)) {
-                if (item.posterForAspect().isNullOrBlank() && item.motionForAspect(1f) == null) Box(Modifier.fillMaxSize().clip(shape).background(Color.White.copy(alpha = 0.045f)), Alignment.Center) {
+                if (!item.hasCover()) Box(Modifier.fillMaxSize().clip(shape).background(Color.White.copy(alpha = 0.045f)), Alignment.Center) {
                     Icon(if (artist) Icons.Rounded.Person else if (item.catalogKind == CatalogKind.Page) Icons.Rounded.GridView else Icons.Rounded.Album,
                         null, Modifier.size(34.dp), tint = Color.White.copy(alpha = 0.3f))
                 } else MotionArtwork(item, Modifier.fillMaxSize().clip(shape), animate = rememberBrowseMotionReady(focused), cornerRadius = radius)
@@ -700,7 +700,7 @@ private fun SearchSong(item: Track, modifier: Modifier, onOpen: () -> Unit) {
         background = Color.Transparent, focusedBackground = Color.White.copy(alpha = if (classic) 0.12f else 0.85f), padding = PaddingValues(horizontal = 10.dp),
         onLongClick = actions?.let { { it(item) } }) {
         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-            if (item.posterForAspect().isNullOrBlank() && item.motionForAspect(1f) == null) Icon(Icons.Rounded.Album, null, Modifier.size(artworkSize), Color.White.copy(alpha = 0.3f))
+            if (!item.hasCover()) Icon(Icons.Rounded.Album, null, Modifier.size(artworkSize), Color.White.copy(alpha = 0.3f))
             else MotionArtwork(item, Modifier.size(artworkSize), animate = false, cornerRadius = 4.dp)
             Column(Modifier.weight(1.15f)) {
                 TrackTitle(item, color = focusSurfaceContentColor(Color.White.copy(alpha = 0.94f), focusedColor), fontSize = if (classic) 16.sp else 13.sp,

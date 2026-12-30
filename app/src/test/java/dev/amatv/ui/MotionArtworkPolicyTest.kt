@@ -32,6 +32,16 @@ class MotionArtworkPolicyTest {
         assertEquals(source.artworkUrl, shown.artworkUrl)
     }
 
+    @Test fun aPlaylistWithoutArtworkStillHasACoverFromItsTracks() {
+        val bare = track().copy(artworkUrl = null, motionArtworkUrl = null, motionPreviewUrl = null,
+            motionArtworkVariants = emptyList())
+        assertTrue(bare.copy(catalogKind = CatalogKind.Playlist).hasCover())
+        // Playlist folders are pages: they hold playlists, not tracks, and keep their icon.
+        for (kind in listOf(CatalogKind.Page, CatalogKind.Song, CatalogKind.Album, CatalogKind.Artist))
+            assertFalse("$kind", bare.copy(catalogKind = kind).hasCover())
+        assertTrue(bare.copy(catalogKind = CatalogKind.Album, artworkUrl = "https://example.test/cover.jpg").hasCover())
+    }
+
     @Test fun aTextFreeTallBackgroundCannotReplaceAPlaylistCover() {
         val background = EditorialMotionAsset("motionDetailTall", "https://example.test/background.m3u8",
             "https://example.test/no-title.jpg", 2048, 2732)

@@ -11,7 +11,8 @@ internal const val PLAYLIST_COVER_TILES = 4
 
 /** Apple sends no artwork for most user playlists; their first tracks supply the covers. */
 internal class PlaylistCoverResolver(
-    private val load: suspend (Track) -> List<String>,
+    /** Reads on the account that the scope names; the resolver only keys and keeps the result. */
+    private val load: suspend (scope: String, playlist: Track) -> List<String>,
     private val cacheGeneration: () -> Long = { 0L },
     now: () -> Long = System::currentTimeMillis,
 ) {
@@ -23,15 +24,10 @@ internal class PlaylistCoverResolver(
     fun cached(scope: String, playlist: Track): List<String>? =
         if (playlist.needsTrackCovers()) cache.peek(key(scope, playlist)) else null
 
-    /** [authorized] keeps the shared read on the account that [scope] names. */
-    suspend fun covers(
-        scope: String,
-        playlist: Track,
-        authorized: suspend (suspend () -> List<String>) -> List<String> = { it() },
-    ): List<String> {
+    suspend fun covers(scope: String, playlist: Track): List<String> {
         if (!playlist.needsTrackCovers()) return emptyList()
         return try {
-            cache.get(key(scope, playlist)) { authorized { load(playlist) } }.orEmpty()
+            cache.get(key(scope, playlist)) { load(scope, playlist) }.orEmpty()
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) {
             // Decorative: a failed read keeps the generated cover and is retried on a later visit.
