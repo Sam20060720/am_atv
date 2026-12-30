@@ -444,6 +444,7 @@ class MusicKitBridge(private val context: Context) {
             playbackHandler = null
             throw error
         }
+        SongKeyRequests.installInSdk()
         return checkNotNull(createdController) {
             AppText.text(R.string.services_controller_unavailable)
         }
@@ -477,8 +478,14 @@ class MusicKitBridge(private val context: Context) {
                     ) return@synchronized null
                     when (method.name) {
                         "onPlaybackError" -> {
-                            val nativeCurrent = currentController.callOrNull("getCurrentItem")?.let(::trackFromQueueItem)
-                            if (nativeCurrent == null || nativeCurrent.catalogId == requestedTrack?.catalogId) {
+                            fun nativeCurrent() = currentController.callOrNull("getCurrentItem")?.let(::trackFromQueueItem)
+                            // A preloaded song can fail before the snapshot that would have
+                            // adopted it. Adopt it now, so that the error reaches its owner.
+                            if (nativeCurrent()?.let { it.catalogId != requestedTrack?.catalogId } == true) {
+                                readSnapshot(currentController, generation)
+                            }
+                            val failing = nativeCurrent()
+                            if (failing == null || failing.catalogId == requestedTrack?.catalogId) {
                                 val error = args?.lastOrNull()
                                 val firstFailure = pendingPlaybackError == null
                                 pendingPlaybackError = describePlaybackError(error)
@@ -603,7 +610,10 @@ class MusicKitBridge(private val context: Context) {
         val nativeId = currentObservation?.nativeId
         val position = (currentController.callOrNull("getCurrentPosition") as? Long)
             ?.coerceAtLeast(0L) ?: 0L
-        val adoption = nativeRail.observe(observations, nativeId)
+        // After a failure the SDK moves on to its next item by itself. The app decides
+        // what follows, so the failed occurrence stays current until it is replaced.
+        val failed = pendingPlaybackError != null
+        val adoption = if (failed) null else nativeRail.observe(observations, nativeId)
         if (adoption?.rejected == true) {
             // A stale async provider must never make a removed/reordered item
             // silently become the app's current selection.
@@ -622,7 +632,7 @@ class MusicKitBridge(private val context: Context) {
             playbackIntent.adoptPrepared(adoption.entry.track.catalogId, position, desiredPlaying, SystemClock.elapsedRealtime())
             Log.i(TAG, "Native rail handoff generation=$generation entry=${adoption.entry.entryId} native=$nativeId")
         }
-        val currentTrack = currentQueueItem?.let(::trackFromQueueItem) ?: requestedTrack
+        val currentTrack = if (failed) requestedTrack else currentQueueItem?.let(::trackFromQueueItem) ?: requestedTrack
         val controllerDuration = (currentController.callOrNull("getDuration") as? Long)
             ?.takeIf { it > 0L }
         val playbackState = currentController.callOrNull("getPlaybackState") as? Int ?: 0
@@ -721,7 +731,7 @@ class MusicKitBridge(private val context: Context) {
             failureKind = pendingFailureKind,
             isLiveStream = currentController.callOrNull("isLiveStream") as? Boolean ?: false,
             canSeek = currentController.callOrNull("canSeek") as? Boolean ?: false,
-            appQueueEntryId = nativeRail.entryForNativeId(nativeId)?.entryId,
+            appQueueEntryId = if (failed) nativeRail.current?.entryId else nativeRail.entryForNativeId(nativeId)?.entryId,
             nativeQueueHandoff = nativeRail.handedOff,
             nativeQueueRejected = adoption?.rejected == true,
         )
