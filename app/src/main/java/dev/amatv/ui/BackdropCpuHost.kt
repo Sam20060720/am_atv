@@ -15,21 +15,28 @@ import android.view.Choreographer
 import android.view.View
 import dev.amatv.integration.AudioSpectrum
 
+/*
+ * CPU host of the Now Playing background for memory-constrained devices. It owns the worker
+ * thread and a tiny bitmap ring for whichever scene the listener chose; the scene only paints.
+ */
+
 /**
  * Retains the same motion/palette without an extra EGL context,
  * TextureView hardware layer, or producer buffer queue. All field work is off UI.
  */
-internal class LavaCpuBackdropController {
-    private val worker = LavaCpuWorker()
+internal class BackdropCpuController(private val scene: BackdropScene) {
+    private val worker = BackdropCpuWorker(scene)
     private var lastColors = IntArray(0)
     private var lastRunning = false
+    val outputWidth: Int get() = worker.outputWidth
+    val outputHeight: Int get() = worker.outputHeight
 
     fun update(colors: IntArray, running: Boolean, source: () -> AudioSpectrum) {
         check(Looper.myLooper() == Looper.getMainLooper())
         worker.spectrum = source
         if (!colors.contentEquals(lastColors)) {
             lastColors = colors.copyOf()
-            worker.palette(LavaPalette.from(colors))
+            worker.palette(scene.palette(colors))
         }
         if (running != lastRunning) {
             lastRunning = running
@@ -37,18 +44,18 @@ internal class LavaCpuBackdropController {
         }
     }
 
-    internal fun attach(output: LavaCpuOutput) = worker.attach(output)
-    internal fun detach(output: LavaCpuOutput) = worker.detach(output)
-    internal fun redraw(output: LavaCpuOutput) = worker.redraw(output)
+    internal fun attach(output: BackdropCpuOutput) = worker.attach(output)
+    internal fun detach(output: BackdropCpuOutput) = worker.detach(output)
+    internal fun redraw(output: BackdropCpuOutput) = worker.redraw(output)
     internal fun creditsAvailable() = worker.creditsAvailable()
     fun close() = worker.close()
 }
 
 /** Native output is an ordinary Canvas drawing a fixed, tiny bitmap ring. */
-internal class LavaCpuBackdropView(context: Context, private val renderer: LavaCpuBackdropController) : View(context) {
+internal class BackdropCpuView(context: Context, private val renderer: BackdropCpuController) : View(context) {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val destination = Rect()
-    private var output: LavaCpuOutput? = null
+    private var output: BackdropCpuOutput? = null
     private var released = false
     private var initialized = false
 
@@ -70,7 +77,7 @@ internal class LavaCpuBackdropView(context: Context, private val renderer: LavaC
         // A new window visit gets new credits. Old, unacknowledged native
         // references are abandoned to normal Bitmap/native ref-count lifetime;
         // never recycle or force-reuse their storage after a cancelled frame.
-        val current = LavaCpuOutput(this, renderer::creditsAvailable)
+        val current = BackdropCpuOutput(this, renderer.outputWidth, renderer.outputHeight, renderer::creditsAvailable)
         output = current
         current.aspect = aspect()
         renderer.attach(current)
@@ -144,11 +151,11 @@ internal class LavaCpuBackdropView(context: Context, private val renderer: LavaC
     }
 }
 
-internal enum class LavaCpuCredit { Free, Writing, Ready, Current, Retired, Abandoned }
+internal enum class BackdropCpuCredit { Free, Writing, Ready, Current, Retired, Abandoned }
 
-internal class LavaCpuSlot(private val output: LavaCpuOutput) {
-    val bitmap: Bitmap = Bitmap.createBitmap(LavaCpuOutput.WIDTH, LavaCpuOutput.HEIGHT, Bitmap.Config.ARGB_8888)
-    var state = LavaCpuCredit.Free
+internal class BackdropCpuSlot(private val output: BackdropCpuOutput) {
+    val bitmap: Bitmap = Bitmap.createBitmap(output.width, output.height, Bitmap.Config.ARGB_8888)
+    var state = BackdropCpuCredit.Free
     var readyOrder = 0L
     var presentationOrder = 0L
     var commitRegistered = false
@@ -163,37 +170,42 @@ internal class LavaCpuSlot(private val output: LavaCpuOutput) {
  * bitmap becomes writable only after a newer recorded frame's commit fence and
  * after its own callback has run, so a late callback cannot acknowledge new work.
  */
-internal class LavaCpuOutput(private val view: LavaCpuBackdropView, private val onCreditsAvailable: () -> Unit) {
+internal class BackdropCpuOutput(
+    private val view: BackdropCpuView,
+    val width: Int,
+    val height: Int,
+    private val onCreditsAvailable: () -> Unit,
+) {
     private val lock = Any()
-    private val slots = Array(3) { LavaCpuSlot(this) }
-    private var current: LavaCpuSlot? = null
+    private val slots = Array(3) { BackdropCpuSlot(this) }
+    private var current: BackdropCpuSlot? = null
     private var readyOrder = 0L
     private var presentationOrder = 0L
     private var committedOrder = 0L
     private var active = true
     private var frozen = false
-    @Volatile var aspect = WIDTH.toFloat() / HEIGHT
+    @Volatile var aspect = width.toFloat() / height
     @Volatile var visible = true
 
-    fun claim(): LavaCpuSlot? = synchronized(lock) {
+    fun claim(): BackdropCpuSlot? = synchronized(lock) {
         if (!active || frozen) null
-        else slots.firstOrNull { it.state == LavaCpuCredit.Free }?.also { it.state = LavaCpuCredit.Writing }
+        else slots.firstOrNull { it.state == BackdropCpuCredit.Free }?.also { it.state = BackdropCpuCredit.Writing }
     }
 
-    fun publish(slot: LavaCpuSlot) {
+    fun publish(slot: BackdropCpuSlot) {
         val invalidate = synchronized(lock) {
-            check(slot.state == LavaCpuCredit.Writing)
-            if (!active) { slot.state = LavaCpuCredit.Abandoned; false }
+            check(slot.state == BackdropCpuCredit.Writing)
+            if (!active) { slot.state = BackdropCpuCredit.Abandoned; false }
             else {
                 slot.readyOrder = ++readyOrder
-                slot.state = LavaCpuCredit.Ready
+                slot.state = BackdropCpuCredit.Ready
                 true
             }
         }
         if (invalidate) view.postInvalidateOnAnimation()
     }
 
-    fun selectForDraw(advance: Boolean = true): LavaCpuSlot? {
+    fun selectForDraw(advance: Boolean = true): BackdropCpuSlot? {
         var droppedReady = false
         val selected = synchronized(lock) {
             if (!active) return@synchronized null
@@ -201,12 +213,12 @@ internal class LavaCpuOutput(private val view: LavaCpuBackdropView, private val 
             if (next != null) {
                 // Dropped READY frames have never entered a display list and may
                 // return immediately; this is different from an outgoing CURRENT.
-                for (slot in slots) if (slot !== next && slot.state == LavaCpuCredit.Ready) {
-                    slot.state = LavaCpuCredit.Free
+                for (slot in slots) if (slot !== next && slot.state == BackdropCpuCredit.Ready) {
+                    slot.state = BackdropCpuCredit.Free
                     droppedReady = true
                 }
-                current?.state = LavaCpuCredit.Retired
-                next.state = LavaCpuCredit.Current
+                current?.state = BackdropCpuCredit.Retired
+                next.state = BackdropCpuCredit.Current
                 next.presentationOrder = ++presentationOrder
                 next.commitRegistered = false
                 next.ownCommitConsumed = false
@@ -218,27 +230,27 @@ internal class LavaCpuOutput(private val view: LavaCpuBackdropView, private val 
         return selected
     }
 
-    private fun Array<LavaCpuSlot>.filterReadyNewest(): LavaCpuSlot? {
-        var selected: LavaCpuSlot? = null
-        for (slot in this) if (slot.state == LavaCpuCredit.Ready &&
+    private fun Array<BackdropCpuSlot>.filterReadyNewest(): BackdropCpuSlot? {
+        var selected: BackdropCpuSlot? = null
+        for (slot in this) if (slot.state == BackdropCpuCredit.Ready &&
             (selected == null || slot.readyOrder > selected.readyOrder)) selected = slot
         return selected
     }
 
-    fun registerFirstDraw(slot: LavaCpuSlot): Boolean = synchronized(lock) {
+    fun registerFirstDraw(slot: BackdropCpuSlot): Boolean = synchronized(lock) {
         if (!active || slot.commitRegistered) false
         else { slot.commitRegistered = true; true }
     }
 
-    fun committed(slot: LavaCpuSlot) {
+    fun committed(slot: BackdropCpuSlot) {
         val freed = synchronized(lock) {
             if (!active || slot.ownCommitConsumed) return@synchronized false
             slot.ownCommitConsumed = true
             committedOrder = maxOf(committedOrder, slot.presentationOrder)
             var releasedCredit = false
-            for (candidate in slots) if (candidate.state == LavaCpuCredit.Retired &&
+            for (candidate in slots) if (candidate.state == BackdropCpuCredit.Retired &&
                 candidate.ownCommitConsumed && candidate.presentationOrder < committedOrder) {
-                candidate.state = LavaCpuCredit.Free
+                candidate.state = BackdropCpuCredit.Free
                 releasedCredit = true
             }
             releasedCredit
@@ -251,25 +263,24 @@ internal class LavaCpuOutput(private val view: LavaCpuBackdropView, private val 
     fun close() = synchronized(lock) {
         active = false
         visible = false
-        for (slot in slots) if (slot.state != LavaCpuCredit.Writing) slot.state = LavaCpuCredit.Abandoned
+        for (slot in slots) if (slot.state != BackdropCpuCredit.Writing) slot.state = BackdropCpuCredit.Abandoned
         // No Bitmap.recycle(): native display-list references can outlive View detach.
-    }
-
-    companion object {
-        const val WIDTH = 96
-        const val HEIGHT = 54
     }
 }
 
-private class LavaCpuWorker {
-    private val thread = HandlerThread("AMATV-lava-cpu", Process.THREAD_PRIORITY_DEFAULT).apply { start() }
+private class BackdropCpuWorker(scene: BackdropScene) {
+    private val tag = "${scene.tag}-cpu"
+    private val thread = HandlerThread(tag, Process.THREAD_PRIORITY_DEFAULT).apply { start() }
     private val handler = Handler(thread.looper)
     private val choreographer by lazy { Choreographer.getInstance() }
-    private val field = LavaCpuField(LavaCpuOutput.WIDTH, LavaCpuOutput.HEIGHT)
-    private val pixels = IntArray(LavaCpuOutput.WIDTH * LavaCpuOutput.HEIGHT)
+    private val painter = scene.cpuPainter()
+    val outputWidth: Int get() = painter.width
+    val outputHeight: Int get() = painter.height
+    private val pixels = IntArray(painter.width * painter.height)
     private val motion = BackdropMotion()
-    private val palette = LavaPaletteTransition(LavaPalette.from(intArrayOf(0xFF33333B.toInt())))
-    private var output: LavaCpuOutput? = null
+    private val pacer = BackdropFramePacer(scene.frameIntervalNanos)
+    private val palette = LavaPaletteTransition(scene.palette(intArrayOf(NEUTRAL_ARTWORK)))
+    private var output: BackdropCpuOutput? = null
     private var running = false
     private var scheduled = false
     private var pendingFrame = false
@@ -289,22 +300,24 @@ private class LavaCpuWorker {
         scheduled = false
         val target = output
         if (!closed && target != null && target.visible) {
+            if (running && !pacer.due(timestamp)) {
+                request()
+                return@FrameCallback
+            }
             pendingFrame = true
             if (running) motion.advance(if (previousFrame == 0L) 0L else timestamp - previousFrame, spectrum())
             previousFrame = if (running) timestamp else 0L
             val slot = target.claim()
             if (slot != null) {
                 val start = System.nanoTime()
-                field.setAspect(target.aspect)
-                field.render(motion.elapsedNanos, motion.bass, motion.bassImpact, motion.mid, motion.treble,
-                    palette.sample(timestamp), pixels)
-                slot.bitmap.setPixels(pixels, 0, LavaCpuOutput.WIDTH, 0, 0, LavaCpuOutput.WIDTH, LavaCpuOutput.HEIGHT)
+                painter.render(motion, palette.sample(timestamp), target.aspect, pixels)
+                slot.bitmap.setPixels(pixels, 0, painter.width, 0, 0, painter.width, painter.height)
                 target.publish(slot)
                 pendingFrame = false
                 val elapsed = System.nanoTime() - start
                 if (rendered < 120) {
                     totalNanos += elapsed; maximumNanos = maxOf(maximumNanos, elapsed); rendered++
-                    if (rendered == 120) Log.i(TAG, "120 computed frames; worker field+copy mean=${totalNanos / 120_000}us max=${maximumNanos / 1_000}us; credit-blocked callbacks=$blocked; not UI/GPU timing")
+                    if (rendered == 120) Log.i(tag, "120 computed frames; worker field+copy mean=${totalNanos / 120_000}us max=${maximumNanos / 1_000}us; credit-blocked callbacks=$blocked; not UI/GPU timing")
                 }
             } else if (rendered < 120) blocked++
             // Keep the final paused/palette frame pending when all credits are
@@ -326,14 +339,14 @@ private class LavaCpuWorker {
     } }
 
     fun running(value: Boolean) { handler.post {
-        running = value; previousFrame = 0L; request()
+        running = value; previousFrame = 0L; pacer.reset(); request()
     } }
 
-    fun attach(value: LavaCpuOutput) { handler.post {
+    fun attach(value: BackdropCpuOutput) { handler.post {
         if (!closed) { output = value; previousFrame = 0L; request() }
     } }
 
-    fun detach(value: LavaCpuOutput) { handler.post {
+    fun detach(value: BackdropCpuOutput) { handler.post {
         if (output === value) {
             output = null; previousFrame = 0L
             if (scheduled) choreographer.removeFrameCallback(frame)
@@ -341,7 +354,7 @@ private class LavaCpuWorker {
         }
     } }
 
-    fun redraw(value: LavaCpuOutput) { handler.post { if (output === value) request() } }
+    fun redraw(value: BackdropCpuOutput) { handler.post { if (output === value) request() } }
 
     fun creditsAvailable() { handler.post(creditWake) }
 
@@ -354,8 +367,7 @@ private class LavaCpuWorker {
         }
     }
 
-    companion object {
-        const val TAG = "AMATV-lava-cpu"
+    private companion object {
         val SILENCE = AudioSpectrum()
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,35 +54,39 @@ fun PlayerBackdrop(
     }
     val running = visible && animate && started && windowFocused &&
         systemAnimationsEnabled(context)
-    if (LocalPlayerBackdropStyle.current == PlayerBackdropStyle.Ribbon) {
-        // Ribbons swell and lift with the music when a capture exists, and drift calmly
-        // otherwise. Memory-constrained devices get the same ribbons as one cached still.
-        RibbonPlayerBackdrop(palette, running, visible, staticOnly = useCpu, modifier = modifier,
-            audioSpectrum = audioSpectrum)
-        return
-    }
-    // Parent alpha=0 does not detach an AndroidView. Drop only its output after
-    // the player's exit fade; either controller retains motion/palette on its
-    // single worker while output buffers and native surfaces leave the window.
-    if (useCpu) {
-        // This branch never constructs a native controller, EGL session or
-        // TextureView. CPU credits are retired only by real frame-commit ACKs.
-        val renderer = remember { LavaCpuBackdropController() }
-        DisposableEffect(renderer) { onDispose { renderer.close() } }
-        SideEffect { renderer.update(palette, running, audioSpectrum) }
-        if (visible) AndroidView(
-            factory = { LavaCpuBackdropView(it, renderer) },
-            onRelease = { it.release() },
-            modifier = modifier.background(Color(0xFF171722)),
-        )
-    } else {
-        val renderer = remember { LavaBackdropController() }
-        DisposableEffect(renderer) { onDispose { renderer.close() } }
-        SideEffect { renderer.update(palette, running, audioSpectrum) }
-        if (visible) AndroidView(
-            factory = { LavaBackdropView(it, renderer) },
-            onRelease = { it.release() },
-            modifier = modifier.background(Color(0xFF171722)),
-        )
+    val style = LocalPlayerBackdropStyle.current
+    // A style switch replaces the scene together with its worker and its output.
+    key(style) {
+        val scene = remember {
+            when (style) {
+                PlayerBackdropStyle.Lava -> LavaScene()
+                PlayerBackdropStyle.Ribbon -> RibbonScene()
+            }
+        }
+        val background = remember(scene, palette) { Color(scene.background(palette)) }
+        // Parent alpha=0 does not detach an AndroidView. Drop only its output after
+        // the player's exit fade; either controller retains motion/palette on its
+        // single worker while output buffers and native surfaces leave the window.
+        if (useCpu) {
+            // This branch never constructs a native controller, EGL session or
+            // TextureView. CPU credits are retired only by real frame-commit ACKs.
+            val renderer = remember { BackdropCpuController(scene) }
+            DisposableEffect(renderer) { onDispose { renderer.close() } }
+            SideEffect { renderer.update(palette, running, audioSpectrum) }
+            if (visible) AndroidView(
+                factory = { BackdropCpuView(it, renderer) },
+                onRelease = { it.release() },
+                modifier = modifier.background(background),
+            )
+        } else {
+            val renderer = remember { BackdropGlController(scene) }
+            DisposableEffect(renderer) { onDispose { renderer.close() } }
+            SideEffect { renderer.update(palette, running, audioSpectrum) }
+            if (visible) AndroidView(
+                factory = { BackdropTextureView(it, renderer) },
+                onRelease = { it.release() },
+                modifier = modifier.background(background),
+            )
+        }
     }
 }

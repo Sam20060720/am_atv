@@ -9,11 +9,11 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Experimental CPU equivalent of LavaGlRenderer.FIELD + its two BLUR passes.
+ * Experimental CPU equivalent of LavaGlPainter.FIELD + its two BLUR passes.
  * No Android/GLES state and no frame allocations. The final 8-bit bitmap is
  * filtered by Canvas; fullscreen GLSL output dither is deliberately not claimed.
  */
-internal class LavaCpuField(val width: Int = 96, val height: Int = 54) {
+internal class LavaCpuField(override val width: Int = 96, override val height: Int = 54) : BackdropCpuPainter {
     init {
         require(width in 32..128 && height in 18..72)
     }
@@ -83,6 +83,11 @@ internal class LavaCpuField(val width: Int = 96, val height: Int = 54) {
         verticalRadius = kernel(.02475f * height, verticalWeights)
         indices(width, horizontalRadius, horizontalIndices, 3)
         indices(height, verticalRadius, verticalIndices, width * 3)
+    }
+
+    override fun render(motion: BackdropMotion, colors: FloatArray, aspect: Float, pixels: IntArray) {
+        setAspect(aspect)
+        render(motion.elapsedNanos, motion.bass, motion.bassImpact, motion.mid, motion.treble, colors, pixels)
     }
 
     fun render(
