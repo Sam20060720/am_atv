@@ -44,8 +44,8 @@ android {
         applicationId = "dev.amatv"
         minSdk = 23
         targetSdk = 36
-        versionCode = 18
-        versionName = "0.8.0"
+        versionCode = 19
+        versionName = "0.8.1"
 
         buildConfigField("boolean", "BUNDLED_FONTS", "true")
         val nativePlayerBackdrop = providers.gradleProperty("amatv.nativeBackdrop").getOrElse("true")
