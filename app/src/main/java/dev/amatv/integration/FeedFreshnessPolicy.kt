@@ -1,11 +1,11 @@
 package dev.amatv.integration
 
-internal enum class CatalogFeedKind { Home, Browse }
+internal enum class CatalogFeedKind { Home, Browse, Library }
 
 /** Persist wall time only; elapsed time belongs to the current running process. */
 internal object FeedFreshnessPolicy {
     fun ttlMillis(kind: CatalogFeedKind): Long = when (kind) {
-        CatalogFeedKind.Home -> 60_000L
+        CatalogFeedKind.Home, CatalogFeedKind.Library -> 60_000L
         CatalogFeedKind.Browse -> 5 * 60_000L
     }
 

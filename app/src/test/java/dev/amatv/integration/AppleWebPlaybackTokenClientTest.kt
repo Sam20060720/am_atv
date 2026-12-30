@@ -24,6 +24,27 @@ class AppleWebPlaybackTokenClientTest {
         return "${encode("""{"alg":"ES256"}""")}.${encode("""{"exp":4102444800}""")}.fixture-$version"
     }
 
+    @Test fun aSavedTokenSkipsThePageUntilItIsRefreshedOrDiscarded() = runBlocking {
+        val store = MemoryLookupStore()
+        var pages = 0
+        var version = 1
+        fun start() = AppleWebPlaybackTokenClient(store) { url -> if (url == browse) { pages++; html } else token(version) }
+        assertEquals(token(1), start().token())
+        val client = start()
+        assertEquals(token(1), client.token())
+        assertEquals(1, pages)
+        version = 2
+        assertEquals(token(2), client.token(forceRefresh = true))
+        assertEquals(token(2), start().token())
+        client.discard(token(1))
+        assertEquals(token(2), client.token())
+        assertEquals(2, pages)
+        client.discard(token(2))
+        assertNull(store.read(LookupStore.WEB_PLAYER_TOKEN))
+        assertEquals(token(2), client.token())
+        assertEquals(3, pages)
+    }
+
     @Test fun cancellingColdFetchReleasesTheLockForTheNextCaller() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()

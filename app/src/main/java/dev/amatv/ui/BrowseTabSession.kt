@@ -39,6 +39,7 @@ internal class BrowseTabSession(scope: CoroutineScope, services: MusicServices, 
         } else {
             require(cursor == null || cursor is BrowseInlineCursor.Chart)
             val page = services.catalogCharts.page(category, (cursor as? BrowseInlineCursor.Chart)?.cursor)
+            services.prefetchSongIds(page.items)
             BrowseInlinePage(capabilities.filterTracks(page.items), page.requestedPage,
                 page.nextPage?.let { BrowseInlineCursor.Chart(it) }, page.nextPage?.key, page.total, page.title)
         }

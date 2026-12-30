@@ -76,7 +76,7 @@ class CatalogHttpTransportTest {
         assertSame(browse.connectionPool, playback.connectionPool)
         assertNotSame(browse.dispatcher, playback.dispatcher)
         assertEquals(4, browse.dispatcher.maxRequests)
-        assertEquals(2, playback.dispatcher.maxRequests)
+        assertEquals(4, playback.dispatcher.maxRequests)
         val ordinary = CatalogHttpTransport(browse)
         val active = (1..4).map {
             async(start = CoroutineStart.UNDISPATCHED) { ordinary.execute(request) }

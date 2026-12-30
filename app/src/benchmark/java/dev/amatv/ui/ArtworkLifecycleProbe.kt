@@ -192,7 +192,7 @@ internal class ArtworkLifecycleProbe(
                     "disposed-before-result" -> {
                         check(!mounted && disposals > 0)
                         metadataGate.complete(Unit)
-                        await { metadata.cachedArtwork(track, "tw").motionArtworkUrl != null }
+                        await { metadata.cachedArtwork(track, "tw")?.motionArtworkUrl != null }
                         lateResult = !mounted
                         phase = "late-result-cached"
                     }

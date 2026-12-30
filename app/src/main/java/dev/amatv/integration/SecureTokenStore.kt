@@ -81,17 +81,7 @@ class SecureTokenStore(context: Context) {
         true
     }
 
-    private fun readEncrypted(key: String): String? {
-        val encoded = preferences.getString(key, null) ?: return null
-        val bytes = Base64.decode(encoded, Base64.NO_WRAP)
-        val ivSize = bytes.first().toInt() and 0xff
-        require(ivSize in 12..32 && bytes.size > ivSize + 1)
-        val iv = bytes.copyOfRange(1, ivSize + 1)
-        val ciphertext = bytes.copyOfRange(ivSize + 1, bytes.size)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), GCMParameterSpec(128, iv))
-        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-    }
+    private fun readEncrypted(key: String): String? = decrypted.read(key, preferences.getString(key, null))
 
     private fun writeEncrypted(key: String, plainText: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -129,32 +119,44 @@ class SecureTokenStore(context: Context) {
             ?: value
     }.getOrDefault(value)
 
-    private fun encryptionKey(): SecretKey {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setRandomizedEncryptionRequired(true)
-                    .build(),
-            )
-            generateKey()
-        }
-    }
-
     private companion object {
         // All store instances address the same preferences and Keystore alias.
         val tokenLock = Any()
+        val decrypted = DecryptionMemo(::decrypt)
         const val KEY_ALIAS = "dev.amatv.music-user-token"
         const val KEY_USER_TOKEN_CIPHERTEXT = "music_user_token_encrypted"
         const val KEY_DEV_TOKEN_CIPHERTEXT = "music_developer_token_encrypted"
         const val KEY_YTM_SESSION_CIPHERTEXT = "ytm_oauth_session_encrypted"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
         const val EXPIRY_SAFETY_SECONDS = 300L
+
+        private fun decrypt(encoded: String): String {
+            val bytes = Base64.decode(encoded, Base64.NO_WRAP)
+            val ivSize = bytes.first().toInt() and 0xff
+            require(ivSize in 12..32 && bytes.size > ivSize + 1)
+            val iv = bytes.copyOfRange(1, ivSize + 1)
+            val ciphertext = bytes.copyOfRange(ivSize + 1, bytes.size)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), GCMParameterSpec(128, iv))
+            return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+        }
+
+        private fun encryptionKey(): SecretKey {
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+            return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                init(
+                    KeyGenParameterSpec.Builder(
+                        KEY_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                    )
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setRandomizedEncryptionRequired(true)
+                        .build(),
+                )
+                generateKey()
+            }
+        }
     }
 }

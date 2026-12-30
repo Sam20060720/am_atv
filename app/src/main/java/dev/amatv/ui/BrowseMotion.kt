@@ -21,7 +21,8 @@ internal val LocalArtworkMotionEnabled = staticCompositionLocalOf { true }
 
 /** Optional metadata for the one qualified visible artwork, never a shelf-wide fetch. */
 internal class EditorialArtworkLoader(
-    val cached: (Track) -> Track,
+    /** Null until this artwork has been looked up; a known static cover returns the track itself. */
+    val cached: (Track) -> Track?,
     private val load: suspend (Track) -> Track,
 ) {
     suspend operator fun invoke(track: Track): Track = load(track)

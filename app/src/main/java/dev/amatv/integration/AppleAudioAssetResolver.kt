@@ -12,6 +12,7 @@ import dev.amatv.model.Track
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Callback
@@ -39,8 +40,9 @@ internal class AppleAudioAsset(
 internal class AppleAudioAssetResolver(
     private val storefront: suspend () -> String,
     private val webToken: AppleWebPlaybackTokenClient,
+    calls: Call.Factory = playbackCatalogHttpClient,
 ) {
-    private val transport = CatalogHttpTransport(playbackCatalogHttpClient)
+    private val transport = CatalogHttpTransport(calls)
 
     suspend fun resolve(
         track: Track,
@@ -57,52 +59,26 @@ internal class AppleAudioAssetResolver(
             withTimeoutOrNull(12_000L) {
                 val region = storefront().takeIf { it.matches(Regex("[a-zA-Z]{2}")) }
                     ?: return@withTimeoutOrNull null
-                val catalog = apiJson("https://api.music.apple.com/v1/catalog/$region/songs/$songId",
-                    developer, user) ?: return@withTimeoutOrNull null
-                val song = catalog.optJSONArray("data")?.optJSONObject(0)
-                    ?.takeIf { it.optString("id") == songId } ?: return@withTimeoutOrNull null
-                val playParams = song.optJSONObject("attributes")?.optJSONObject("playParams")
-                    ?.takeIf { it.optString("id") == songId && it.optString("kind") == "song" }
-                    ?: return@withTimeoutOrNull null
-                val query = playParams.keys().asSequence().associateWith { key ->
-                    val value = playParams.get(key)
-                    require(value is String || value is Boolean || value is Number)
-                    value.toString()
-                } + mapOf("includeLicenseUrls" to "true", "hlsEncryption" to "CBC")
-                val requestUrl = Uri.parse("https://api.music.apple.com/v1/play/assets").buildUpon()
-                    .apply { query.forEach { (key, value) -> appendQueryParameter(key, value) } }
-                    .build().toString()
-                val response = apiJson(requestUrl, developer, user, playbackHeaders = true)
-                    ?: return@withTimeoutOrNull null
-                val assets = response.optJSONObject("results")?.optJSONArray("assets")
-                    ?: return@withTimeoutOrNull null
-                val sessions = (0 until assets.length().coerceAtMost(32)).mapNotNull { index ->
-                    val raw = assets.optJSONObject(index) ?: return@mapNotNull null
-                    (AssetPlaybackSession.fromPlayAssetsResponse(songId, playParams, raw)
-                        as? AssetSessionResolution.Matched)?.session
+                val catalog = async { playParams(region, songId, developer, user) }
+                // Most songs have no Atmos version. Learn that first, so that such a song goes
+                // to the normal SDK without paying for a playback session it cannot use.
+                val atmosRendition = if (selection.atmosEnabled) optional(5_000L) {
+                    enhancedMaster(region, songId, user)?.let { renditions(it) }
+                        ?.let { chooseAudioRendition(it, selection, atmosOnly = true) }
+                } else null
+                if (atmosRendition == null && selection.quality != AudioQuality.Efficient) {
+                    catalog.cancel()
+                    return@withTimeoutOrNull null
                 }
+                val playParams = catalog.await() ?: return@withTimeoutOrNull null
+                val sessions = playbackSessions(songId, playParams, developer, user)
                 val session = sessions.firstOrNull() ?: return@withTimeoutOrNull null
                 val certificate = session.certificateUrl?.let { readAppleCertificate(it) }
-                if (selection.atmosEnabled) {
-                    // The public web bearer is used for catalog metadata only. Licenses still
-                    // use this app's developer credential and this account's user token.
-                    val atmos = try {
-                        // Reserve the rest of the total budget for the selected AAC preference.
-                        // A failed enhanced playlist is as optional as missing enhanced metadata.
-                        withTimeoutOrNull(5_000L) atmosAttempt@{
-                            val enhanced = enhancedMaster(region, songId, user)
-                                ?: return@atmosAttempt null
-                            val rendition = renditions(enhanced)
-                                ?.let { chooseAudioRendition(it, selection, atmosOnly = true) }
-                                ?: return@atmosAttempt null
-                            buildAsset(rendition, session, certificate, songId, sameResponse = false)
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null
-                    }
-                    if (atmos != null) return@withTimeoutOrNull atmos
+                if (atmosRendition != null) {
+                    // Reserve the rest of the total budget for the selected AAC preference.
+                    // A failed enhanced playlist is as optional as missing enhanced metadata.
+                    optional(3_000L) { buildAsset(atmosRendition, session, certificate, songId, sameResponse = false) }
+                        ?.let { return@withTimeoutOrNull it }
                 }
                 // High already has a working SDK route; only Efficient needs a direct AAC asset.
                 if (selection.quality != AudioQuality.Efficient) return@withTimeoutOrNull null
@@ -124,12 +100,58 @@ internal class AppleAudioAssetResolver(
         }
     }
 
+    /** An enhancement with its own deadline: failing it never fails the selected AAC preference. */
+    private suspend fun <T : Any> optional(timeoutMs: Long, block: suspend () -> T?): T? = try {
+        withTimeoutOrNull(timeoutMs) { block() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun playParams(region: String, songId: String, developer: String, user: String): JSONObject? =
+        apiJson("https://api.music.apple.com/v1/catalog/$region/songs/$songId", developer, user)
+            ?.optJSONArray("data")?.optJSONObject(0)?.takeIf { it.optString("id") == songId }
+            ?.optJSONObject("attributes")?.optJSONObject("playParams")
+            ?.takeIf { it.optString("id") == songId && it.optString("kind") == "song" }
+
+    private suspend fun playbackSessions(
+        songId: String,
+        playParams: JSONObject,
+        developer: String,
+        user: String,
+    ): List<AssetPlaybackSession> {
+        val query = playParams.keys().asSequence().associateWith { key ->
+            val value = playParams.get(key)
+            require(value is String || value is Boolean || value is Number)
+            value.toString()
+        } + mapOf("includeLicenseUrls" to "true", "hlsEncryption" to "CBC")
+        val requestUrl = Uri.parse("https://api.music.apple.com/v1/play/assets").buildUpon()
+            .apply { query.forEach { (key, value) -> appendQueryParameter(key, value) } }
+            .build().toString()
+        val assets = apiJson(requestUrl, developer, user, playbackHeaders = true)
+            ?.optJSONObject("results")?.optJSONArray("assets") ?: return emptyList()
+        return (0 until assets.length().coerceAtMost(32)).mapNotNull { index ->
+            val raw = assets.optJSONObject(index) ?: return@mapNotNull null
+            (AssetPlaybackSession.fromPlayAssetsResponse(songId, playParams, raw)
+                as? AssetSessionResolution.Matched)?.session
+        }
+    }
+
     private suspend fun apiJson(
         url: String,
         bearer: String,
         user: String,
         playbackHeaders: Boolean = false,
-    ): JSONObject? {
+    ): JSONObject? = apiReply(url, bearer, user, playbackHeaders)
+        .let { if (it.status == 200) JSONObject(it.body) else null }
+
+    private suspend fun apiReply(
+        url: String,
+        bearer: String,
+        user: String,
+        playbackHeaders: Boolean = false,
+    ): CatalogHttpReply {
         val parsed = java.net.URI(url)
         require(parsed.scheme == "https" && parsed.host in setOf("api.music.apple.com", "amp-api.music.apple.com") &&
             parsed.userInfo == null && parsed.fragment == null && parsed.port == -1)
@@ -139,15 +161,15 @@ internal class AppleAudioAssetResolver(
             .header("Origin", "https://music.apple.com").header("Referer", "https://music.apple.com/")
             .header("User-Agent", PLAYBACK_USER_AGENT)
             .header("Accept", "application/json").build()
-        val response = transport.execute(request, MAX_JSON_BYTES)
-        return if (response.status == 200) JSONObject(response.body) else null
+        return transport.execute(request, MAX_JSON_BYTES)
     }
 
+    /** The public web bearer reads catalog metadata only; licenses use this app's own credentials. */
     private suspend fun enhancedMaster(region: String, songId: String, user: String): String? {
-        val response = apiJson(
-            "https://amp-api.music.apple.com/v1/catalog/$region/songs/$songId?extend=audioVariants,extendedAssetUrls",
-            webToken.token(), user) ?: return null
-        val song = response.optJSONArray("data")?.optJSONObject(0)
+        val url = "https://amp-api.music.apple.com/v1/catalog/$region/songs/$songId?extend=audioVariants,extendedAssetUrls"
+        val reply = catalogRequestWithTokenRefresh { refresh -> apiReply(url, webToken.token(refresh), user) }
+        if (reply.status != 200) return null
+        val song = JSONObject(reply.body).optJSONArray("data")?.optJSONObject(0)
             ?.takeIf { it.optString("id") == songId } ?: return null
         return song.optJSONObject("attributes")?.optJSONObject("extendedAssetUrls")
             ?.optString("enhancedHls")?.takeIf { assetHttpsUri(it) != null }
@@ -213,9 +235,23 @@ internal fun chooseAudioRendition(
 }
 
 private const val MAX_APPLE_CERTIFICATE_BYTES = 64 * 1024L
+private const val CERTIFICATE_LIFETIME_NANOS = 60L * 60 * 1_000_000_000
+
+/** The certificate is Apple's, the same for every song; only this process keeps it. */
+private val certificates = object : LinkedHashMap<String, Pair<ByteArray, Long>>(4, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<ByteArray, Long>>?) = size > 4
+}
+
+internal suspend fun readAppleCertificate(url: String): ByteArray? {
+    synchronized(certificates) { certificates[url] }
+        ?.takeIf { (_, readAt) -> System.nanoTime() - readAt < CERTIFICATE_LIFETIME_NANOS }?.let { return it.first }
+    return downloadAppleCertificate(url)?.also { bytes ->
+        synchronized(certificates) { certificates[url] = bytes to System.nanoTime() }
+    }
+}
 
 /** Binary certificate read uses the same bounded/cancellable client without text decoding. */
-internal suspend fun readAppleCertificate(url: String): ByteArray? {
+private suspend fun downloadAppleCertificate(url: String): ByteArray? {
     require(assetHttpsUri(url) != null)
     return suspendCancellableCoroutine { continuation ->
         val call = playbackCatalogHttpClient.newCall(Request.Builder().url(url).build())

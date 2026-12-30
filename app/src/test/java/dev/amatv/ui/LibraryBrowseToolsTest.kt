@@ -21,7 +21,7 @@ class LibraryBrowseToolsTest {
         LibraryPagingSnapshot(more, loading, failed, pages)
     private fun tools(scope: CoroutineScope, load: () -> Unit, retry: () -> Unit = {}, maxPages: Int = 128) =
         LibraryBrowseTools(scope, load, retry, Locale.ENGLISH, Dispatchers.Unconfined,
-            pageDelayMillis = 0, maxPagesPerBatch = maxPages)
+            maxPagesPerBatch = maxPages)
 
     @Test fun refreshRevisionInvalidatesAnAppliedIndexEvenWhenFallbackItemsAreIdentical() {
         val scope = scope()
@@ -78,8 +78,7 @@ class LibraryBrowseToolsTest {
         val dispatcher = QueuedDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         var reads = 0
-        val tools = LibraryBrowseTools(scope, { reads++ }, {}, Locale.ENGLISH, Dispatchers.Unconfined,
-            pageDelayMillis = 0)
+        val tools = LibraryBrowseTools(scope, { reads++ }, {}, Locale.ENGLISH, Dispatchers.Unconfined)
         val first = listOf(track("z", "Zulu"))
         try {
             tools.update(first, page(true), true)
@@ -97,8 +96,7 @@ class LibraryBrowseToolsTest {
         val dispatcher = QueuedDispatcher()
         val scope = CoroutineScope(SupervisorJob() + dispatcher)
         var reads = 0; var retries = 0
-        val tools = LibraryBrowseTools(scope, { reads++ }, { retries++ }, Locale.ENGLISH, Dispatchers.Unconfined,
-            pageDelayMillis = 0)
+        val tools = LibraryBrowseTools(scope, { reads++ }, { retries++ }, Locale.ENGLISH, Dispatchers.Unconfined)
         val rows = listOf(track("z", "Zulu"))
         try {
             tools.update(rows, page(true), true)
@@ -287,7 +285,7 @@ class LibraryBrowseToolsTest {
 
     @Test fun aCancelledWorkerCannotPublishAStaleSortedView() {
         val scope = scope(); val worker = QueuedDispatcher()
-        val tools = LibraryBrowseTools(scope, {}, {}, Locale.ENGLISH, worker, pageDelayMillis = 0)
+        val tools = LibraryBrowseTools(scope, {}, {}, Locale.ENGLISH, worker)
         try {
             tools.update(listOf(track("z"), track("a")), page(false), true)
             tools.request(LibrarySortOrder.Name)

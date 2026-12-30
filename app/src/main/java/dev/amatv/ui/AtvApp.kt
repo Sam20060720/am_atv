@@ -518,8 +518,24 @@ fun AmAtvApp() {
         libraryLoadingShelves = libraryLoadingShelves + shelfId
         libraryFailedShelves = libraryFailedShelves - shelfId
         libraryFailureReasons = libraryFailureReasons - shelfId
+        val feedScope = contentAccountScope
+        val feedLanguage = contentLanguageTag
+        val cacheGeneration = services.contentCache.generation
+        fun publishLibraryShelf(items: List<Track>) {
+            val sections = (shelvesByDestination[Destination.Library].orEmpty().filterNot { it.id == shelfId } +
+                ContentShelf(shelfId, AppText.text(section.label), items))
+                .sortedBy { shelf -> LibrarySection.entries.indexOfFirst { it.shelfId == shelf.id } }
+            shelvesByDestination = shelvesByDestination + (Destination.Library to sections)
+        }
         libraryPageJobs[shelfId] = scope.launch {
             try {
+                // Show the last visit at once; Apple's answer below always replaces it.
+                val saved = if (!firstPage) emptyList() else feedCache.read(feedScope, feedLanguage,
+                    dev.amatv.integration.CatalogFeedKind.Library)?.shelves.orEmpty()
+                if (!isCurrentRequest()) return@launch
+                saved.firstOrNull { it.id == shelfId }?.let { capabilities.filterTracks(it.items) }
+                    ?.takeIf { items -> items.isNotEmpty() && shelvesByDestination[Destination.Library].orEmpty().none { it.id == shelfId } }
+                    ?.let(::publishLibraryShelf)
                 val rawPage = retryCatalogRequest({
                     when (section) {
                         LibrarySection.Recent -> services.recentlyAddedPage(nextPage)
@@ -550,11 +566,12 @@ fun AmAtvApp() {
                     verified.size < previous?.items.orEmpty().size
                 if (keepFallback) libraryRefreshItems[shelfId] = verified
                 else libraryRefreshItems.remove(shelfId)
-                val updated = ContentShelf(shelfId, AppText.text(section.label),
-                    if (keepFallback) previous?.items.orEmpty() else verified)
-                val sections = (existing.filterNot { it.id == shelfId } + updated)
-                    .sortedBy { shelf -> LibrarySection.entries.indexOfFirst { it.shelfId == shelf.id } }
-                shelvesByDestination = shelvesByDestination + (Destination.Library to sections)
+                publishLibraryShelf(if (keepFallback) previous?.items.orEmpty() else verified)
+                if (firstPage) scope.launch {
+                    feedCache.write(feedScope, feedLanguage, dev.amatv.integration.CatalogFeedKind.Library,
+                        saved.filterNot { it.id == shelfId } + ContentShelf(shelfId, AppText.text(section.label), page.items),
+                        cacheGeneration)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -1967,7 +1984,7 @@ fun AmAtvApp() {
                                 if (items.isEmpty()) emptyList() else listOf(ContentShelf("recent", AppText.text(R.string.app_recent_albums_and_playlists), items,
                                     hasMore = page?.nextPage != null || (page?.total ?: 0) > (page?.rawItemCount ?: items.size))))
                         })
-                        add(shelfSource("top-songs", R.string.app_top_songs) { services.catalogCharts.page(CatalogChartCategory.Songs).items.take(14) })
+                        add(shelfSource("top-songs", R.string.app_top_songs) { services.catalogCharts.page(CatalogChartCategory.Songs).items.take(14).also(services::prefetchSongIds) })
                         add(shelfSource("top-albums", R.string.app_top_albums) { services.catalogCharts.page(CatalogChartCategory.Albums).items.take(14) })
                         add(shelfSource("top-playlists", R.string.app_top_playlists) { services.catalogCharts.page(CatalogChartCategory.Playlists).items.take(14) })
                     }

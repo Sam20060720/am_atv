@@ -81,7 +81,7 @@ class AppleMusicLyricsClient(
 ) {
     // Use the same pooled, verified TLS transport as catalog and web bootstrap.
     // A cancelled language/song request also cancels its underlying HTTP call.
-    private val transport by lazy { CatalogHttpTransport(httpCalls ?: catalogHttpClient) }
+    private val transport by lazy { CatalogHttpTransport(httpCalls ?: playbackCatalogHttpClient) }
 
     suspend fun lyricsFor(
         catalogId: String,
@@ -320,8 +320,13 @@ internal object AppleLocaleUtil {
 }
 
 /** Refreshes the public JWT shipped by music.apple.com without exposing it. */
-class AppleWebPlaybackTokenClient internal constructor(private val fetch: suspend (String) -> String) {
-    constructor() : this({ url -> fetchResource(url) })
+class AppleWebPlaybackTokenClient internal constructor(
+    /** The page sends this token to every visitor and it lasts for weeks; it identifies no account. */
+    private val lookups: LookupStore? = null,
+    private val fetch: suspend (String) -> String,
+) {
+    constructor() : this(null, { url -> fetchResource(url) })
+    internal constructor(lookups: LookupStore) : this(lookups, { url -> fetchResource(url) })
 
     private val tokenMutex = Mutex()
     private var cachedToken: String? = null
@@ -331,6 +336,12 @@ class AppleWebPlaybackTokenClient internal constructor(private val fetch: suspen
         tokenMutex.withLock {
             currentCoroutineContext().ensureActive()
             val now = Instant.now().epochSecond
+            if (!forceRefresh && cachedToken == null) lookups?.read(LookupStore.WEB_PLAYER_TOKEN)?.let { saved ->
+                jwtExpiry(saved)?.let { expiry ->
+                    cachedToken = saved
+                    cachedExpiryEpochSeconds = expiry
+                }
+            }
             if (!forceRefresh && cachedExpiryEpochSeconds > now + EXPIRY_MARGIN_SECONDS) {
                 cachedToken?.let { return@withLock it }
             }
@@ -359,9 +370,20 @@ class AppleWebPlaybackTokenClient internal constructor(private val fetch: suspen
                 error(AppText.text(R.string.services_web_token_changed))
             }
             currentCoroutineContext().ensureActive()
+            val expiry = jwtExpiry(token)
             cachedToken = token
-            cachedExpiryEpochSeconds = jwtExpiry(token) ?: (now + DEFAULT_CACHE_SECONDS)
+            cachedExpiryEpochSeconds = expiry ?: (now + DEFAULT_CACHE_SECONDS)
+            lookups?.write(LookupStore.WEB_PLAYER_TOKEN, token.takeIf { expiry != null })
             token
+        }
+    }
+
+    /** For a caller that must not repeat its rejected request: the next one starts with a new token. */
+    internal suspend fun discard(rejected: String) = tokenMutex.withLock {
+        if (cachedToken == rejected) {
+            cachedToken = null
+            cachedExpiryEpochSeconds = 0L
+            lookups?.write(LookupStore.WEB_PLAYER_TOKEN, null)
         }
     }
 

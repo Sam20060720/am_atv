@@ -96,11 +96,11 @@ internal val catalogHttpClient: OkHttpClient by lazy {
 }
 
 // Song identity, storefront and credentials must not queue behind browse pages
-// and decorative metadata. Share connections/TLS, but reserve two bounded workers
-// for these small dependencies of an explicit playback request.
+// and decorative metadata; neither may the lyrics of the playing song. Share
+// connections/TLS, but reserve bounded workers for these small dependencies.
 internal val playbackCatalogHttpClient: OkHttpClient by lazy {
     catalogHttpClient.newBuilder()
-        .dispatcher(catalogDispatcher(2, "AMATV-playback-http"))
+        .dispatcher(catalogDispatcher(4, "AMATV-playback-http"))
         .build()
 }
 

@@ -9,9 +9,14 @@ import java.security.MessageDigest
 import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONArray
@@ -29,24 +34,30 @@ internal class PublicEditorialMotionClient(
     private val cacheGeneration: () -> Long = { 0L },
     private val cacheEnabled: () -> Boolean = { true },
     private val canWriteCache: () -> Boolean = { true },
+    private val background: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
     private data class CachedAssets(val assets: List<EditorialMotionAsset>, val expiresAt: Long)
 
     // The disk deadline and now() are both wall-clock milliseconds. A disk hit
     // keeps only its remaining lifetime when it enters the memory cache.
-    private val cache = EditorialLookupCache<CachedAssets>(now) { value ->
+    private val cache = EditorialLookupCache<CachedAssets>(now, MAX_ENTRIES) { value ->
         if (!cacheEnabled()) 0L else (value.expiresAt - now()).coerceAtLeast(0L)
     }
+    private val refreshing = mutableSetOf<String>()
+    private val refreshPermit = Semaphore(1)
 
-    /** Memory only: a remounted idle card must not trigger a public-page read. */
-    fun cachedArtwork(item: Track, country: String): Track {
+    /**
+     * Memory only: a remounted idle card must not trigger a public-page read.
+     * Null while the page is unread; a page known to have no motion returns [item] itself.
+     */
+    fun cachedArtwork(item: Track, country: String): Track? {
         if (item.motionArtworkVariants.isNotEmpty() || item.motionArtworkUrl != null) return item
-        if (!cacheEnabled()) return item
+        if (!cacheEnabled()) return null
         val (type, id) = resource(item) ?: return item
         val normalizedCountry = country.lowercase(Locale.ROOT)
-        if (!normalizedCountry.matches(Regex("[a-z]{2}"))) return item
+        if (!normalizedCountry.matches(Regex("[a-z]{2}"))) return null
         val key = "${cacheGeneration()}:$normalizedCountry:${language()}:$type:$id"
-        return item.withMotionAssets(cache.peek(key)?.assets)
+        return cache.peek(key)?.let { item.withMotionAssets(it.assets) }
     }
 
     /** Preserves source/library/queue identity and all non-artwork metadata. */
@@ -60,13 +71,21 @@ internal class PublicEditorialMotionClient(
         val key = "$generation:$country:$tag:$type:$id"
         val diskKey = "$country:$tag:$type:$id"
         val cached = try {
+            val read: suspend () -> CachedAssets = {
+                val html = fetch("https://music.apple.com/$country/$type/$id", tag)
+                val result = withContext(Dispatchers.Default) { PublicEditorialMotionPage.parse(html, country, type, id) }
+                val value = CachedAssets(result, now() + if (result.isEmpty()) STATIC_LIFETIME else MOTION_LIFETIME)
+                writeCachedAssets(diskKey, value, generation)
+                value
+            }
             val load: suspend () -> CachedAssets = {
-                readCachedAssets(diskKey) ?: run {
-                    val html = fetch("https://music.apple.com/$country/$type/$id", tag)
-                    val result = withContext(Dispatchers.Default) { PublicEditorialMotionPage.parse(html, country, type, id) }
-                    val value = CachedAssets(result, now() + if (result.isEmpty()) STATIC_LIFETIME else MOTION_LIFETIME)
-                    writeCachedAssets(diskKey, value, generation)
-                    value
+                val saved = readCachedAssets(diskKey)
+                if (saved == null) read()
+                else if (saved.expiresAt > now()) saved
+                else {
+                    // A page is megabytes. Show the last answer and read it again behind the card.
+                    refresh(diskKey, read)
+                    saved.copy(expiresAt = now() + STALE_RECHECK)
                 }
             }
             cache.get(key, load)
@@ -74,6 +93,17 @@ internal class PublicEditorialMotionClient(
         catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
         currentCoroutineContext().ensureActive()
         return item.withMotionAssets(cached?.assets)
+    }
+
+    /** One page at a time; the next visit after [STALE_RECHECK] picks up the saved result. */
+    private fun refresh(key: String, read: suspend () -> CachedAssets) {
+        if (!synchronized(refreshing) { refreshing.add(key) }) return
+        background.launch {
+            try { refreshPermit.withPermit { read() } }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* The saved answer stays until a later visit succeeds. */ }
+            finally { synchronized(refreshing) { refreshing.remove(key) } }
+        }
     }
 
     private fun resource(item: Track): Pair<String, String>? {
@@ -106,7 +136,7 @@ internal class PublicEditorialMotionClient(
         if (file == null || !file.isFile || file.length() > 64 * 1024) null else {
             val root = JSONObject(file.readText())
             val expiresAt = root.optLong("expires")
-            if (expiresAt <= now()) { file.delete(); null } else {
+            if (expiresAt + MAX_STALE <= now()) { file.delete(); null } else {
                 val values = root.getJSONArray("assets")
                 require(values.length() <= 16)
                 val result = (0 until values.length()).map { index ->
@@ -138,7 +168,7 @@ internal class PublicEditorialMotionClient(
             if (generation != cacheGeneration() || !cacheEnabled()) { temporary.delete(); return }
             if (!temporary.renameTo(file)) temporary.delete()
             file.parentFile!!.listFiles { child -> child.extension == "json" }
-                ?.sortedByDescending { it.lastModified() }?.drop(48)?.forEach { it.delete() }
+                ?.sortedByDescending { it.lastModified() }?.drop(MAX_ENTRIES)?.forEach { it.delete() }
         } catch (_: Exception) { /* Optional cache failure never affects artwork. */ } }
     }
 
@@ -209,7 +239,11 @@ internal object PublicEditorialMotionPage {
 }
 
 private const val MOTION_LIFETIME = 6 * 60 * 60_000L
-private const val STATIC_LIFETIME = 15 * 60_000L
+private const val STATIC_LIFETIME = 24 * 60 * 60_000L
+private const val STALE_RECHECK = 10 * 60_000L
+private const val MAX_STALE = 7 * 24 * 60 * 60_000L
+/** Several Home and Browse pages of cards; an entry is a few short URLs. */
+private const val MAX_ENTRIES = 256
 private const val MAX_MOTION_HTML_BYTES = 4 * 1024 * 1024
 private const val MAX_MOTION_JSON_BYTES = 2 * 1024 * 1024
 

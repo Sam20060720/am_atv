@@ -102,7 +102,8 @@ internal class CatalogFeedCache(
             val file = File(directory, "$digest.feed")
             val pending = File(directory, "$digest.pending")
             try {
-                FileOutputStream(pending).use { it.write(bytes); it.fd.sync() }
+                // No fsync under the shared lock; read() drops an entry damaged by a power loss.
+                FileOutputStream(pending).use { it.write(bytes) }
                 currentCoroutineContext().ensureActive()
                 if (!writeAllowed(requestGeneration) || !pending.renameTo(file)) return@withLock false
                 if (!writeAllowed(requestGeneration)) { file.delete(); return@withLock false }

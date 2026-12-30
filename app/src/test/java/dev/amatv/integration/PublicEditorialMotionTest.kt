@@ -5,8 +5,12 @@ import dev.amatv.model.Track
 import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -73,7 +77,7 @@ class PublicEditorialMotionTest {
             page()
         })
         val original = item()
-        assertSame(original, client.cachedArtwork(original, "tw"))
+        assertNull(client.cachedArtwork(original, "tw"))
         assertEquals(0, storefrontReads)
         assertEquals(0, pageReads)
         val enriched = client.artwork(original)
@@ -95,23 +99,23 @@ class PublicEditorialMotionTest {
             now = { now }, cacheGeneration = { generation }, cacheEnabled = { enabled })
         val original = item()
         client.artwork(original)
-        assertNotNull(client.cachedArtwork(original, "tw").motionArtworkUrl)
-        assertSame(original, client.cachedArtwork(original, "us"))
+        assertNotNull(client.cachedArtwork(original, "tw")?.motionArtworkUrl)
+        assertNull(client.cachedArtwork(original, "us"))
         val other = original.copy(catalogId = "42")
-        assertSame(other, client.cachedArtwork(other, "tw"))
+        assertNull(client.cachedArtwork(other, "tw"))
         language = "en-US"
-        assertSame(original, client.cachedArtwork(original, "tw"))
+        assertNull(client.cachedArtwork(original, "tw"))
         language = "zh-TW"
         generation++
-        assertSame(original, client.cachedArtwork(original, "tw"))
+        assertNull(client.cachedArtwork(original, "tw"))
         generation--
         enabled = false
-        assertSame(original, client.cachedArtwork(original, "tw"))
+        assertNull(client.cachedArtwork(original, "tw"))
         enabled = true
         val authoritative = original.copy(motionArtworkUrl = "https://example.test/new-motion.m3u8")
         assertSame(authoritative, client.cachedArtwork(authoritative, "tw"))
         now += 6 * 60 * 60_000L
-        assertSame(original, client.cachedArtwork(original, "tw"))
+        assertNull(client.cachedArtwork(original, "tw"))
     }
 
     @Test fun idleLookupUsesTheSameBoundedMetadataLru() = runBlocking {
@@ -119,13 +123,13 @@ class PublicEditorialMotionTest {
             page(id = url.substringAfterLast('/'))
         })
         fun album(id: Int) = item().copy(catalogId = id.toString())
-        for (id in 1..48) client.artwork(album(id))
-        assertNotNull(client.cachedArtwork(album(1), "tw").motionArtworkUrl)
-        client.artwork(album(49))
+        for (id in 1..256) client.artwork(album(id))
+        assertNotNull(client.cachedArtwork(album(1), "tw")?.motionArtworkUrl)
+        client.artwork(album(257))
         val evicted = album(2)
-        assertSame(evicted, client.cachedArtwork(evicted, "tw"))
-        assertNotNull(client.cachedArtwork(album(1), "tw").motionArtworkUrl)
-        assertNotNull(client.cachedArtwork(album(49), "tw").motionArtworkUrl)
+        assertNull(client.cachedArtwork(evicted, "tw"))
+        assertNotNull(client.cachedArtwork(album(1), "tw")?.motionArtworkUrl)
+        assertNotNull(client.cachedArtwork(album(257), "tw")?.motionArtworkUrl)
     }
 
     @Test fun unmappedLibraryResourceNeverBecomesAPublicCatalogRequest() = runBlocking {
@@ -189,30 +193,58 @@ class PublicEditorialMotionTest {
         assertEquals(1, reads)
     }
 
-    @Test fun processRestartReadsPersistedMetadataAndExpiredAssetsRefetch() = runBlocking {
+    @Test fun aPageWithoutMotionIsKnownWithoutAnotherRead() = runBlocking {
+        val client = PublicEditorialMotionClient({ "tw" }, { "zh-TW" }, { _, _ -> page(heroId = "42") })
+        val original = item()
+        assertNull(client.cachedArtwork(original, "tw"))
+        assertSame(original, client.artwork(original))
+        assertSame(original, client.cachedArtwork(original, "tw"))
+    }
+
+    @Test fun processRestartReadsPersistedMetadataAndRefreshesItBehindTheCard() = runBlocking {
         val directory = Files.createTempDirectory("motion-metadata-test").toFile()
         try {
             var clock = 10_000L
             var reads = 0
+            var offline = false
+            val background = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            suspend fun settle() = background.coroutineContext.job.children.forEach { it.join() }
             fun client() = PublicEditorialMotionClient({ "tw" }, { "zh-TW" },
-                { _, _ -> reads++; page() }, now = { clock }, cacheDirectory = directory)
+                { _, _ -> reads++; if (offline) throw IOException("offline"); page() },
+                now = { clock }, cacheDirectory = directory, background = background)
             val original = client().artwork(item())
             assertEquals(original, client().artwork(item()))
             assertEquals(1, reads)
+            // Expired: the saved answer still shows at once, even when its refresh fails.
             clock += 7 * 60 * 60_000L
-            assertNotNull(client().artwork(item()).motionArtworkUrl)
+            offline = true
+            assertEquals(original, client().artwork(item()))
+            settle()
             assertEquals(2, reads)
+            offline = false
+            assertEquals(original, client().artwork(item()))
+            settle()
+            assertEquals(3, reads)
+            // That refresh was saved, so the next start needs none.
+            assertEquals(original, client().artwork(item()))
+            settle()
+            assertEquals(3, reads)
+            // After a week unseen it is no answer at all.
+            clock += 8 * 24 * 60 * 60_000L
+            offline = true
+            assertNull(client().artwork(item()).motionArtworkUrl)
         } finally { directory.deleteRecursively() }
     }
 
     @Test fun diskHitKeepsOriginalExpiryWhenMetadataEntersMemory() = runBlocking {
-        for ((lifetime, response) in listOf(6 * 60 * 60_000L to page(), 15 * 60_000L to page(heroId = "42"))) {
+        for ((lifetime, response) in listOf(6 * 60 * 60_000L to page(), 24 * 60 * 60_000L to page(heroId = "42"))) {
             val directory = Files.createTempDirectory("motion-expiry-test").toFile()
+            val background = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
             try {
                 var clock = 10_000L
                 var reads = 0
                 fun client() = PublicEditorialMotionClient({ "tw" }, { "zh-TW" },
-                    { _, _ -> reads++; response }, now = { clock }, cacheDirectory = directory)
+                    { _, _ -> reads++; response }, now = { clock }, cacheDirectory = directory, background = background)
                 val original = item()
                 val enriched = client().artwork(original)
                 val expiresAt = clock + lifetime
@@ -228,8 +260,9 @@ class PublicEditorialMotionTest {
                 assertEquals(1, reads)
                 assertEquals(expiresAt, JSONObject(file.readText()).getLong("expires"))
                 clock = expiresAt
-                assertSame(original, restarted.cachedArtwork(original, "tw"))
+                assertNull(restarted.cachedArtwork(original, "tw"))
                 assertEquals(enriched, restarted.artwork(original))
+                background.coroutineContext.job.children.forEach { it.join() }
                 assertEquals(2, reads)
                 assertEquals(clock + lifetime, JSONObject(file.readText()).getLong("expires"))
             } finally { directory.deleteRecursively() }
@@ -276,9 +309,9 @@ class PublicEditorialMotionTest {
         response.complete(Unit)
         assertNotNull(oldVisit.await().motionArtworkUrl)
         val remounted = item()
-        assertSame(remounted, client.cachedArtwork(remounted, "tw"))
+        assertNull(client.cachedArtwork(remounted, "tw"))
         assertNotNull(client.artwork(remounted).motionArtworkUrl)
-        assertNotNull(client.cachedArtwork(remounted, "tw").motionArtworkUrl)
+        assertNotNull(client.cachedArtwork(remounted, "tw")?.motionArtworkUrl)
         assertEquals(2, reads)
     }
 

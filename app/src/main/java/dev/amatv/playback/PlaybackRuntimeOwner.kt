@@ -645,6 +645,7 @@ class PlaybackRuntimeOwner(
                     resolvedTrack = prepared.track, generation = prepared.generation)
                 // No UI callback participates in deciding the occurrence or play intent.
                 if (mutableDesiredPlay.value) services.play() else services.pause()
+                services.prefetchSongIds(queue.state.value.playableFuture.take(100).map { it.track })
                 services.playbackSnapshot()?.takeIf { it.requestGeneration == prepared.generation }?.let(::receive)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {

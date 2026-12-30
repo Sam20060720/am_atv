@@ -32,6 +32,22 @@ class AppleMusicStorefrontTest {
         return AppleMusicApi("tw", DeveloperTokenClient("", bundledToken = token), calls, account)
     }
 
+    @Test fun theSavedCountryServesOnlyItsOwnAccountAndIsCheckedAgain() = runBlocking {
+        val store = MemoryLookupStore()
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        fun start(account: String, country: String) = api({ account }) {
+            requests.incrementAndGet()
+            200 to """{"data":[{"id":"$country","type":"storefronts"}]}"""
+        }.apply { lookups = store }
+        assertEquals("tw", start("fixture-account-a", "tw").userStorefront())
+        val moved = start("fixture-account-a", "jp")
+        assertEquals("tw", moved.userStorefront())
+        withTimeout(5_000) { while (moved.userStorefront() != "jp") kotlinx.coroutines.delay(5) }
+        assertEquals("us", start("fixture-account-b", "us").userStorefront())
+        assertEquals(3, requests.get())
+        assertFalse(store.values.getValue(LookupStore.STOREFRONT).contains("fixture-account"))
+    }
+
     @Test fun signedInLookupFailureCannotBecomeTheConfiguredCountry() = runBlocking {
         val api = api({ "fixture-account" }) { request ->
             assertEquals("fixture-account", request.header("Music-User-Token"))

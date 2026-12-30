@@ -89,14 +89,13 @@ internal fun rememberEditorialArtwork(track: Track, loadAllowed: Boolean): Track
 @Composable
 internal fun rememberEditorialArtworkPresentation(track: Track, loadAllowed: Boolean): EditorialArtworkPresentation {
     val loader = LocalEditorialArtworkLoader.current
-    var supplementalArtwork by remember(loader, track.id, track.catalogKind, track.catalogId, track.resourceType, track.resourceId) {
+    var known by remember(loader, track.id, track.catalogKind, track.catalogId, track.resourceType, track.resourceId) {
         // Lazy disposal drops remember state. Restore the existing metadata LRU
         // synchronously, including the matching poster, without fetching idle cards.
-        mutableStateOf(if (track.canLoadEditorialArtwork()) loader?.cached?.invoke(track)?.takeIf {
-            it.motionArtworkUrl != null || it.motionArtworkVariants.isNotEmpty()
-        } else null)
+        // A cover known to have no motion is just as ready as one that has it.
+        mutableStateOf(if (track.canLoadEditorialArtwork()) loader?.cached?.invoke(track) else null)
     }
-    val needsLookup = loader != null && track.canLoadEditorialArtwork() && supplementalArtwork == null
+    val needsLookup = loader != null && track.canLoadEditorialArtwork() && known == null
     var completed by remember(loader, track.id, track.catalogKind, track.catalogId, track.resourceType, track.resourceId, loadAllowed) {
         mutableStateOf(!needsLookup)
     }
@@ -106,14 +105,16 @@ internal fun rememberEditorialArtworkPresentation(track: Track, loadAllowed: Boo
                 val loaded = checkNotNull(loader)(track)
                 currentCoroutineContext().ensureActive()
                 val merged = track.withEditorialMotionFrom(loaded)
-                if (merged.motionArtworkUrl != null || merged.motionArtworkVariants.isNotEmpty()) supplementalArtwork = merged
+                // A failed read also returns a plain track; only the cache tells them apart.
+                known = merged.takeIf { it.motionArtworkUrl != null || it.motionArtworkVariants.isNotEmpty() }
+                    ?: loader.cached(track)
                 completed = true
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { currentCoroutineContext().ensureActive(); completed = true }
         }
     }
-    val presentation = remember(track, supplementalArtwork) {
-        if (track.canLoadEditorialArtwork()) supplementalArtwork?.let(track::withEditorialMotionFrom) ?: track else track
+    val presentation = remember(track, known) {
+        if (track.canLoadEditorialArtwork()) known?.let(track::withEditorialMotionFrom) ?: track else track
     }
     return EditorialArtworkPresentation(presentation, !needsLookup || completed)
 }
@@ -623,11 +624,14 @@ private fun EditorialMotionVideo(
     }
 }
 
-/** One loader for thumbnails and palette requests, with bounded background decoding. */
+/** One loader for thumbnails and palette requests, with bounded decoding behind the UI. */
 internal object ArtworkImages {
-    val decodeDispatcher = Executors.newSingleThreadExecutor { task ->
+    // Covers, palettes and backdrops all queue here. A 32-bit TV keeps one decode
+    // at a time for its memory. Below the UI, but outside the background group,
+    // where a page of cached covers fills in one by one while anything animates.
+    val decodeDispatcher = Executors.newFixedThreadPool(if (Process.is64Bit()) 2 else 1) { task ->
         Thread({
-            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT + Process.THREAD_PRIORITY_LESS_FAVORABLE)
             task.run()
         }, "AMATV-artwork").apply { isDaemon = true }
     }.asCoroutineDispatcher()

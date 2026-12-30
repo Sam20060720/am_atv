@@ -46,6 +46,8 @@ class ContentCache private constructor(context: Context) {
     ))
     val settings = mutableSettings.asStateFlow()
     val generation: Long get() = epoch.get()
+    private val savedLookups = PreferencesLookupStore(appContext) { settings.value.let { it.enabled && !it.clearing } }
+    internal val lookups: LookupStore get() = savedLookups
     internal val metadataDirectory = File(appContext.cacheDir, "catalog-feeds-v1")
     internal val metadataMutations = Mutex()
 
@@ -96,7 +98,9 @@ class ContentCache private constructor(context: Context) {
                 val file = lyricFile(key)
                 val temporary = File(lyricsDirectory, "${file.name}.pending")
                 try {
-                    FileOutputStream(temporary).use { stream -> stream.write(bytes); stream.fd.sync() }
+                    // No fsync: it can hold every reader for long on TV storage. After a power
+                    // loss a damaged entry is only read as a miss.
+                    FileOutputStream(temporary).use { stream -> stream.write(bytes) }
                     if (!temporary.renameTo(file)) temporary.delete()
                 } finally { temporary.delete() }
             }
@@ -111,6 +115,7 @@ class ContentCache private constructor(context: Context) {
                 mutableSettings.update { it.copy(clearing = true, revision = maxOf(it.revision, revision)) }
             }
             try {
+                savedLookups.clear()
                 clearArtwork()
                 metadataMutations.withLock {
                     metadataDirectory.listFiles()?.forEach { file ->

@@ -16,8 +16,11 @@ import dev.amatv.model.ContentShelf
 import dev.amatv.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -106,6 +109,9 @@ class AppleMusicApi(
 ) {
     private data class UserStorefrontCache(val userToken: String, val storefront: String)
     internal var language: () -> String = { Locale.getDefault().toLanguageTag() }
+    /** Absent for a candidate account, whose first answer must come from Apple. */
+    internal var lookups: LookupStore? = null
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val storefrontLocalizations = java.util.concurrent.ConcurrentHashMap<String, StorefrontLocalization>()
     private val localizationMutex = Mutex()
 
@@ -137,6 +143,8 @@ class AppleMusicApi(
         libraryCatalogId = ::libraryCatalogSongId,
         equivalentCatalogId = ::equivalentSongId,
         authorizationMessage = { AppText.text(R.string.services_sign_in_apple_music) },
+        equivalentCatalogIds = ::equivalentSongIds,
+        lookups = { lookups },
     )
 
     val actions = CatalogActions(::effectiveStorefront) { path, method, body ->
@@ -176,17 +184,40 @@ class AppleMusicApi(
             currentCoroutineContext().ensureActive()
             if (userToken() != currentUserToken) throw CancellationException("Apple account changed during storefront resolution")
             userStorefrontCache?.takeIf { it.userToken == currentUserToken }?.let { return@withLock it.storefront }
-            val root = requestRoot(path = "/v1/me/storefront", needsUserToken = true, playback = true,
-                requestUserToken = currentUserToken)
-            val resolved = parseUserStorefrontId(root)
-                ?: error(AppText.text(R.string.services_user_storefront_missing))
-            currentCoroutineContext().ensureActive()
-            if (userToken() != currentUserToken) throw CancellationException("Apple account changed during storefront resolution")
-            parseStorefrontLocalization(root)?.let { storefrontLocalizations[resolved] = it }
-            userStorefrontCache = UserStorefrontCache(currentUserToken, resolved)
-            runCatching { Log.i(TAG, "Apple user storefront=$resolved") }
-            resolved
+            // An account hardly ever changes country. Start with the last answer and
+            // check it beside the first requests, which would otherwise all wait for it.
+            savedStorefront(currentUserToken)?.let { saved ->
+                userStorefrontCache = UserStorefrontCache(currentUserToken, saved)
+                refreshScope.launch { runCatching { fetchUserStorefront(currentUserToken) } }
+                return@withLock saved
+            }
+            fetchUserStorefront(currentUserToken)
         }
+    }
+
+    private suspend fun fetchUserStorefront(currentUserToken: String): String {
+        val root = requestRoot(path = "/v1/me/storefront", needsUserToken = true, playback = true,
+            requestUserToken = currentUserToken)
+        val resolved = parseUserStorefrontId(root)
+            ?: error(AppText.text(R.string.services_user_storefront_missing))
+        currentCoroutineContext().ensureActive()
+        if (userToken() != currentUserToken) throw CancellationException("Apple account changed during storefront resolution")
+        parseStorefrontLocalization(root)?.let { storefrontLocalizations[resolved] = it }
+        userStorefrontCache = UserStorefrontCache(currentUserToken, resolved)
+        lookups?.write(LookupStore.STOREFRONT, JSONObject()
+            .put("account", appleAuthorizationCacheScope(currentUserToken)).put("response", root).toString())
+        runCatching { Log.i(TAG, "Apple user storefront=$resolved") }
+        return resolved
+    }
+
+    private fun savedStorefront(currentUserToken: String): String? {
+        val saved = lookups?.read(LookupStore.STOREFRONT)
+            ?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        if (saved.optString("account") != appleAuthorizationCacheScope(currentUserToken)) return null
+        val root = saved.optJSONObject("response") ?: return null
+        val resolved = parseUserStorefrontId(root) ?: return null
+        parseStorefrontLocalization(root)?.let { storefrontLocalizations[resolved] = it }
+        return resolved
     }
 
     suspend fun effectiveStorefront(): String {
@@ -583,6 +614,22 @@ class AppleMusicApi(
     }
 
     suspend fun resolveCatalogSongId(id: String): String = catalogSongResolver.resolve(id)
+
+    /** See [CatalogSongResolver.prefetch]. */
+    internal suspend fun prefetchSongIds(tracks: List<Track>) = catalogSongResolver.prefetch(
+        tracks.filter { it.catalogKind == CatalogKind.Song }
+            .mapNotNull { song -> song.catalogId?.takeIf { it.matches(Regex("[1-9][0-9]*")) }?.let { it to song.librarySongId() } }
+            .toMap())
+
+    private suspend fun equivalentSongIds(storefront: String, ids: List<String>): Map<String, String> {
+        val root = requestRoot(
+            path = "/v1/catalog/$storefront/songs?filter%5Bequivalents%5D=${ids.joinToString("%2C")}",
+            needsUserToken = false,
+        )
+        return withContext(parseDispatcher) {
+            ids.mapNotNull { id -> equivalentCatalogSongId(root, id)?.let { id to it } }.toMap()
+        }
+    }
 
     private suspend fun libraryCatalogSongId(id: String): String {
         val root = requestRoot(

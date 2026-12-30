@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -122,6 +123,57 @@ class CatalogSongResolverTest {
         val resolver = resolver(maxEntries = 2) { _, id -> calls++; id }
         for (id in listOf("first", "second", "third", "first")) resolver.resolve(id)
         assertEquals(4, calls)
+    }
+
+    @Test fun aPageIsLookedUpInOneRequestAndItsSongsThenResolveWithoutAnother() = runBlocking {
+        val batches = mutableListOf<List<String>>()
+        val single = mutableListOf<String>()
+        val resolver = CatalogSongResolver({ "account" }, { "tw" }, { error("The page already links this library song") },
+            { _, id -> single += id; "single-$id" }, { "Sign in" },
+            equivalentCatalogIds = { storefront, ids ->
+                assertEquals("tw", storefront)
+                batches += ids
+                (ids - "3").associateWith { "new-$it" }
+            })
+        resolver.prefetch(mapOf("1" to null, "2" to "i.two", "3" to null))
+        resolver.prefetch(mapOf("1" to null, "2" to "i.two"))
+        assertEquals("new-1", resolver.resolve("1"))
+        assertEquals("new-2", resolver.resolve("i.two"))
+        assertEquals("single-3", resolver.resolve("3"))
+        assertEquals(listOf(listOf("1", "2", "3")), batches)
+        assertEquals(listOf("3"), single)
+    }
+
+    @Test fun savedAnswersServeTheNextStartOnlyForTheSameScopeAndForOneDay() = runBlocking {
+        val store = MemoryLookupStore()
+        var calls = 0
+        var time = 1_000_000L
+        fun start(account: String = "account", storefront: String = "tw") = CatalogSongResolver({ account }, { storefront },
+            { error("Not a library song") }, { sf, id -> calls++; "$sf-$id" }, { "Sign in" }, lookups = { store }, now = { time })
+        assertEquals("tw-1", start().resolve("1"))
+        assertEquals("tw-1", start().resolve("1"))
+        assertEquals(1, calls)
+        assertFalse(store.values.getValue(LookupStore.SONG_IDS).contains("account"))
+        time += 24 * 60 * 60_000L
+        assertEquals("tw-1", start().resolve("1"))
+        assertEquals(2, calls)
+        assertEquals("jp-1", start(storefront = "jp").resolve("1"))
+        assertEquals("jp-1", start(account = "other", storefront = "jp").resolve("1"))
+        assertEquals(4, calls)
+    }
+
+    @Test fun aSlowLookupDoesNotHoldUpAnotherSong() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val resolver = resolver { _, id ->
+            if (id == "slow") { started.complete(Unit); finish.await() }
+            id
+        }
+        val slow = async { resolver.resolve("slow") }
+        started.await()
+        assertEquals("quick", withTimeout(2_000L) { resolver.resolve("quick") })
+        finish.complete(Unit)
+        assertEquals("slow", slow.await())
     }
 
     private fun song(catalogId: String, resourceId: String? = catalogId) = Track(

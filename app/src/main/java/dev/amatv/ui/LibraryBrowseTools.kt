@@ -101,7 +101,6 @@ internal class LibraryBrowseTools(
     private val locale: Locale = Locale.getDefault(),
     private val worker: CoroutineDispatcher = Dispatchers.Default,
     private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
-    private val pageDelayMillis: Long = 120L,
     private val maxPagesPerBatch: Int = 128,
     private val maxBatchMillis: Long = 60_000L,
 ) {
@@ -124,7 +123,7 @@ internal class LibraryBrowseTools(
     private var indexJob: Job? = null
     private var timeoutJob: Job? = null
 
-    init { require(maxPagesPerBatch > 0 && maxBatchMillis > 0 && pageDelayMillis >= 0) }
+    init { require(maxPagesPerBatch > 0 && maxBatchMillis > 0) }
 
     private var contentRevision = 0L
     fun update(items: List<Track>, paging: LibraryPagingSnapshot, visible: Boolean, revision: Long = 0L) {
@@ -226,9 +225,8 @@ internal class LibraryBrowseTools(
         val ticket = generation
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                delay(pageDelayMillis)
-                // The ordinary pager may finish or fail while this request is
-                // waiting. Do not dispatch a stale continuation after indexing
+                // The ordinary pager may finish or fail before this request is
+                // dispatched. Do not dispatch a stale continuation after indexing
                 // has started, and retry the current page state.
                 if (ticket != generation || !active || mutableState.value.phase != LibraryToolsPhase.Collecting ||
                     page.loading || claim != null || (!page.hasMore && !page.failed)) return@launch

@@ -402,10 +402,12 @@ class MusicKitBridge(private val context: Context) {
         val createdController = runCatching {
             // Apple's bundled SDK test app creates its controller on a
             // dedicated HandlerThread. Keep callbacks and the legacy native
-            // player off Compose's main thread as the reference app does.
+            // player off Compose's main thread as the reference app does. It
+            // starts and advances songs, so it must not run in the background
+            // group, which gets almost no CPU while the player UI animates.
             val worker = HandlerThread(
                 "AMATV:MusicKit",
-                Process.THREAD_PRIORITY_BACKGROUND,
+                Process.THREAD_PRIORITY_DEFAULT,
             ).also {
                 it.start()
                 playbackThread = it
@@ -527,6 +529,8 @@ class MusicKitBridge(private val context: Context) {
                         }
                         else -> if (method.name.startsWith("on")) {
                             Log.d(TAG, method.name)
+                            // The end of buffering is what play() waits for.
+                            if (method.name == "onBufferingStateChanged") postSnapshot(0L) {}
                             dispatchSnapshot()
                         }
                     }
@@ -553,9 +557,13 @@ class MusicKitBridge(private val context: Context) {
     private fun dispatchSnapshot() {
         if (playbackListener == null || snapshotScheduled) return
         snapshotScheduled = true
+        postSnapshot(SNAPSHOT_DELAY_MS) { snapshotScheduled = false }
+    }
+
+    private fun postSnapshot(delayMs: Long, beforeRead: () -> Unit) {
         val generation = prepareGeneration.get()
         val readAndDeliver: () -> Unit = readAndDeliver@{
-            snapshotScheduled = false
+            beforeRead()
             val snapshot = synchronized(this) {
                 if (generation != prepareGeneration.get() || generation != activeGeneration) null
                 else controller?.let { readSnapshot(it, generation) }
@@ -566,8 +574,7 @@ class MusicKitBridge(private val context: Context) {
             Unit
         }
         val handler = playbackHandler
-        if (handler == null) mainHandler.postDelayed(readAndDeliver, SNAPSHOT_DELAY_MS)
-        else handler.postDelayed(readAndDeliver, SNAPSHOT_DELAY_MS)
+        (handler ?: mainHandler).postDelayed(readAndDeliver, delayMs)
     }
 
     private fun readSnapshot(currentController: Any, generation: Long): PlaybackSnapshot {

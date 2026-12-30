@@ -144,8 +144,11 @@ class MusicServices(context: Context) : RecommendationProvider {
         storefront = BuildConfig.APPLE_MUSIC_GUEST_STOREFRONT,
         developerTokens = developerTokens,
         userToken = tokenStore::readUserToken,
-    ).apply { language = ::effectiveLanguageTag }
-    private val webPageToken = AppleWebPlaybackTokenClient()
+    ).apply {
+        language = ::effectiveLanguageTag
+        lookups = contentCache.lookups
+    }
+    private val webPageToken = AppleWebPlaybackTokenClient(contentCache.lookups)
     private val audioAssets by lazy { AppleAudioAssetResolver(api::userStorefront, webPageToken) }
     internal val webRequest = AppleMusicWebRequest(tokenStore::readUserToken, webPageToken)
     val libraryManagement = CatalogLibraryManagement(api::effectiveStorefront) { path, method, body ->
@@ -184,8 +187,8 @@ class MusicServices(context: Context) : RecommendationProvider {
         playlistCoverResolver.covers(scope, playlist)
     internal suspend fun editorialArtwork(item: Track): Track =
         if (artworkMotionPreferences.enabled.value) editorialArtworkResolver.artwork(item) else item
-    internal fun cachedEditorialArtwork(item: Track): Track =
-        api.cachedEffectiveStorefront()?.let { publicEditorialMotion.cachedArtwork(item, it) } ?: item
+    internal fun cachedEditorialArtwork(item: Track): Track? =
+        api.cachedEffectiveStorefront()?.let { publicEditorialMotion.cachedArtwork(item, it) }
     val catalogActions: CatalogActions get() = api.actions
     val catalogPages: CatalogPagesApi get() = api.catalogPages
     val accountInsights get() = api.accountInsights
@@ -496,7 +499,7 @@ class MusicServices(context: Context) : RecommendationProvider {
         }
     }
     suspend fun recentlyPlayedPage(): LibraryPage = api.recentlyPlayedPage()
-    suspend fun recentlyPlayedTracksPage(): LibraryPage = api.recentlyPlayedTracksPage()
+    suspend fun recentlyPlayedTracksPage(): LibraryPage = api.recentlyPlayedTracksPage().withSongIds()
     suspend fun recentlyAddedPage(nextPage: String? = null): LibraryPage = api.recentlyAddedPage(nextPage)
     suspend fun libraryAlbumsPage(nextPage: String? = null): LibraryPage = api.libraryAlbumsPage(nextPage)
     suspend fun libraryArtistsPage(nextPage: String? = null): LibraryPage = api.libraryArtistsPage(nextPage)
@@ -506,11 +509,11 @@ class MusicServices(context: Context) : RecommendationProvider {
     suspend fun relatedArtistsPage(item: Track, nextPage: String? = null): LibraryPage = api.relatedArtistsPage(item, nextPage)
     suspend fun searchSuggestions(term: String): dev.amatv.model.CatalogSearchSuggestions = api.searchSuggestions(term)
     suspend fun searchPage(term: String, type: dev.amatv.model.CatalogSearchType, nextPage: String? = null): LibraryPage =
-        api.searchPage(term, type, nextPage)
+        api.searchPage(term, type, nextPage).withSongIds()
     suspend fun librarySearchPage(term: String, type: dev.amatv.model.CatalogSearchType, nextPage: String? = null): LibraryPage =
-        api.librarySearchPage(term, type, nextPage)
+        api.librarySearchPage(term, type, nextPage).withSongIds()
     suspend fun libraryPlaylistsPage(nextPage: String? = null): LibraryPage = api.libraryPlaylistsPage(nextPage)
-    suspend fun librarySongsPage(nextPage: String? = null): LibraryPage = api.librarySongsPage(nextPage)
+    suspend fun librarySongsPage(nextPage: String? = null): LibraryPage = api.librarySongsPage(nextPage).withSongIds()
     suspend fun radioSectionPage(section: RadioCatalogSection, nextPage: String? = null): LibraryPage =
         api.radioCatalog.page(section, nextPage)
 
@@ -558,9 +561,9 @@ class MusicServices(context: Context) : RecommendationProvider {
             .flatMap { sections[it].orEmpty() }, sections.keys.toSet(), failures.toMap())
     }
     override suspend fun createAmStation(songId: String): Pair<String?, List<Track>> =
-        api.createContinuousStation(songId)
+        api.createContinuousStation(songId).also { prefetchSongIds(it.second) }
     override suspend fun amStationNextTracks(stationId: String): List<Track> =
-        api.stationNextTracks(stationId)
+        api.stationNextTracks(stationId).also(::prefetchSongIds)
     /** Mutation/copy callers keep Apple's source order, independently of display preferences. */
     suspend fun collectionTracks(collection: Track): List<Track> =
         api.withCurrentAuthorization { api.collectionTracks(collection) }
@@ -570,7 +573,7 @@ class MusicServices(context: Context) : RecommendationProvider {
         return collectionTracks(collection).let { if (reverse) it.asReversed() else it }
     }
     suspend fun collectionTracksPage(collection: Track, nextPage: String? = null): LibraryPage =
-        api.collectionTracksPage(collection, nextPage, reversePlaylist = playlistOrderPreferences.reversed.value)
+        api.collectionTracksPage(collection, nextPage, reversePlaylist = playlistOrderPreferences.reversed.value).withSongIds()
     internal suspend fun sampleCollectionShuffleSong(collection: Track, total: Int): CollectionShuffleSample? =
         api.sampleCollectionShuffleSong(collection, total)
 
@@ -582,6 +585,14 @@ class MusicServices(context: Context) : RecommendationProvider {
         if (track.catalogKind == CatalogKind.MusicVideo) return emptyList()
         val playable = resolvePlayableTrack(track)
         return appleLyrics.lyricsFor(checkNotNull(playable.catalogId), localization)
+    }
+
+    private fun LibraryPage.withSongIds(): LibraryPage = also { prefetchSongIds(it.items) }
+
+    /** Best effort beside the page: a song that is picked before this answers is looked up on its own. */
+    fun prefetchSongIds(tracks: List<Track>) {
+        if (connectionState != MusicConnectionState.SignedIn) return
+        playbackScope.launch(Dispatchers.Default) { runCatching { api.prefetchSongIds(tracks) } }
     }
 
     /** Resolve all songs through account-storefront equivalence, retaining source provenance. */

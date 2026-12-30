@@ -48,6 +48,7 @@ internal class AppleMusicWebRequest(
                 }
                 .method(method, payload).build()
             return CatalogHttpTransport().execute(request, maxResponseBytes)
+                .also { if (it.status == 401) webTokens.discard(bearer) }
         }
         val reply = withCatalogRequestDeadline {
             val first = execute(false)
